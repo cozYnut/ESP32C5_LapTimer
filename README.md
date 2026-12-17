@@ -27,8 +27,12 @@ buttons, USB-Serial/JTAG.
 
 ## Building
 
-Needs ESP-IDF at commit `25fe69f946311abdaf9ad56591f25fedbc20ac98` (the commit
-the radio code is checked against, see `docs/c5-radio-facts.md`).
+Needs ESP-IDF **v5.5.5** (the version the radio code is checked against, see
+`docs/c5-radio-facts.md`).
+
+ESP-IDF can't build a project whose path contains spaces. If your copy lives in
+a folder like `Codes and apps/ESP32C5 lap timer`, copy or clone it to a path
+without spaces (for example `~/esp/build/ESP32C5_LapTimer`) and build there.
 
 ```sh
 . $IDF_PATH/export.sh
