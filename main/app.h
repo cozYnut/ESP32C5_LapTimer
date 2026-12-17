@@ -11,7 +11,11 @@ typedef struct {
 
 extern app_radio_test_t app_radio_test;
 
-/* What the radio is doing: the single-channel test, or the lap timer. */
-typedef enum { APP_MODE_TEST, APP_MODE_NODE } app_mode_t;
+/* The mode asked for: the single-channel test, the lap timer, or the band
+ * scanner. In NODE mode the scanner still takes over while the spectrum
+ * screen shows and nothing is being timed (no race, no RotorHazard or LapRF
+ * host); app_radio_user() says who has the radio now. */
+typedef enum { APP_MODE_TEST, APP_MODE_NODE, APP_MODE_SCAN } app_mode_t;
 app_mode_t app_get_mode(void);
 void app_set_mode(app_mode_t mode);
+app_mode_t app_radio_user(void);

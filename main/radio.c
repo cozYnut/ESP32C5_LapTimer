@@ -119,7 +119,7 @@ esp_err_t radio_init(void) {
 #define DC_A_LEN 272
 #define DC_B_OFF 912
 #define DC_B_LEN 56
-#define DC_SLOTS 16
+#define DC_SLOTS 24 /* 8 pilots + 10 scan steps, with room */
 typedef struct {
     uint16_t mhz; /* 0: empty */
     uint32_t used;

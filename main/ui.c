@@ -15,7 +15,9 @@
 #include "freertos/task.h"
 #include "node.h"
 #include "laprf.h"
+#include "power.h"
 #include "rh.h"
+#include "scanner.h"
 
 #define BG      RGB(11, 13, 16)
 #define CARD    RGB(26, 29, 34)
@@ -236,15 +238,54 @@ static void paint_signal_trace(void *ctx) {
     }
 }
 
-/* ---- P1: sweep and waterfall (the sweep itself arrives with milestone 8) ---- */
+/* ---- P1: sweep and waterfall ---- */
+
+static float *sweep_copy; /* SCAN_POINTS, on the heap */
+
+/* Waterfall colour for a level 0-255: dark, through blue and cyan, to yellow. */
+static uint16_t heat(uint8_t v) {
+    if (v < 64) return RGB(11, 13, 16 + v);
+    if (v < 128) return RGB(0, (v - 64) * 3, 80 + (v - 64) * 2);
+    if (v < 192) return RGB((v - 128) * 2, 200 + (v - 128) / 2, 208 - (v - 128) * 3);
+    return RGB(128 + (v - 192) * 2, 230, 20);
+}
 
 static void paint_spectrum(void *ctx) {
+    const view_t *v = ctx;
     header("SPECTRUM");
-    header_right("5645-5945", GREY);
-    gfx_fill(10, 34, 300, 70, CARD);
-    gfx_fill(10, 108, 300, 56, CARD);
-    gfx_text(20, 64, "SWEEP COMES WITH THE SCANNER", GREY, 1);
-    gfx_text(20, 132, "WATERFALL", DIM, 1);
+    bool scanning = app_radio_user() == APP_MODE_SCAN;
+    header_right(scanning ? "5645-5945" : "PAUSED", scanning ? GREY : WARN);
+    const int x0 = 10, top = 32, base = 104, h = base - top;
+    gfx_fill(x0, top, SCAN_POINTS, h, CARD);
+    uint32_t n = 0;
+    bool have = sweep_copy && scanner_get_sweep(sweep_copy, &n);
+    if (!scanning && !have) {
+        gfx_text(x0 + 10, top + 20, "SCAN PAUSED WHILE TIMING", GREY, 1);
+        gfx_text(x0 + 10, top + 34, "(RACE, ROTORHAZARD OR LAPRF)", DIM, 1);
+    } else if (!have) {
+        gfx_text(x0 + 10, top + 30, "SCANNING...", GREY, 1);
+    } else {
+        /* -100 dBFS at the bottom, -20 at the top. */
+        for (int k = 0; k < SCAN_POINTS; k++) {
+            float f = (sweep_copy[k] + 100.0f) / 80.0f;
+            int bh = f <= 0 ? 0 : f >= 1 ? h : (int)(f * h);
+            if (bh) gfx_vline(x0 + k, base - bh, bh, ACCENT);
+        }
+    }
+    /* Where the pilots are. */
+    for (unsigned j = 0; j < NODE_SLOTS; j++) {
+        int k = (int)v->cfg.slot[j].mhz - SCAN_START_MHZ;
+        if (v->cfg.slot[j].mhz && k >= 0 && k < SCAN_POINTS) gfx_fill(x0 + k - 1, base - 4, 3, 4, pilot[j]);
+    }
+    const int ftop = 108;
+    for (unsigned r = 0; r < SCAN_ROWS && ftop + (int)r < DISPLAY_H; r++) {
+        const uint8_t *row = scanner_waterfall_row(r);
+        if (!row) {
+            gfx_hline(x0, ftop + r, SCAN_POINTS, CARD);
+            continue;
+        }
+        for (int k = 0; k < SCAN_POINTS; k++) gfx_fill(x0 + k, ftop + r, 1, 1, heat(row[k]));
+    }
 }
 
 /* ---- C1: seat list ---- */
@@ -286,26 +327,38 @@ static void paint_settings(void *ctx) {
     for (unsigned j = 0; j < NODE_SLOTS; j++) on += v->cfg.slot[j].mhz != 0;
     snprintf(buf, sizeof(buf), "%u", on);
     tile(3, "PILOTS", buf);
-    tile(4, "MODE", app_get_mode() == APP_MODE_TEST ? "TEST" : "TIMER");
+    tile(4, "MODE", app_radio_user() == APP_MODE_TEST ? "TEST" : app_radio_user() == APP_MODE_SCAN ? "SCAN" : "TIMER");
     snprintf(buf, sizeof(buf), "%u", (unsigned)(v->st.loop_us / 1000));
     tile(5, "ROUND MS", buf);
 }
 
-/* ---- M1 and M2: power meter. Until the meter is calibrated (milestone 8)
- * these show the received level in dBFS. ---- */
+/* ---- M1 and M2: power meter. Until it is calibrated (POWERREF) they
+ * show the received level in dBFS. ---- */
 
 static void paint_power_table(void *ctx) {
     const view_t *v = ctx;
-    char line[32], name[8];
+    char line[40], name[8];
+    power_cfg_t pc;
+    power_get(&pc);
     header("POWER");
-    header_right("NOT CALIBRATED", WARN);
+    if (pc.calibrated) snprintf(line, sizeof(line), "%.0f DB ATT", (double)pc.atten_db);
+    header_right(pc.calibrated ? line : "NOT CALIBRATED", pc.calibrated ? GREY : WARN);
     for (unsigned j = 0; j < NODE_SLOTS; j++) {
         int y = 36 + j * 16;
         uint16_t mhz = v->cfg.slot[j].mhz;
+        uint8_t r = v->st.slot[j].rssi;
         gfx_fill(12, y, 8, 8, mhz ? pilot[j] : DIM);
         channel_name(mhz, name, sizeof(name));
-        if (mhz) snprintf(line, sizeof(line), "%-3s %u  %6.1f DBFS", name, mhz, (double)dbfs_of(v->st.slot[j].rssi));
-        else snprintf(line, sizeof(line), "%u OFF", j + 1);
+        if (!mhz) {
+            snprintf(line, sizeof(line), "%u OFF", j + 1);
+        } else if (!pc.calibrated) {
+            snprintf(line, sizeof(line), "%-3s %u  %6.1f DBFS", name, mhz, (double)dbfs_of(r));
+        } else if (r < 10) {
+            snprintf(line, sizeof(line), "%-3s %u  NO SIGNAL", name, mhz);
+        } else {
+            float dbm = power_dbm(r);
+            snprintf(line, sizeof(line), "%-3s %u  %5.0f MW  %5.1f DBM", name, mhz, (double)power_mw(dbm), (double)dbm);
+        }
         gfx_text(28, y, line, mhz ? WHITE : DIM, 1);
     }
 }
@@ -323,6 +376,8 @@ static void paint_power_gauge(void *ctx) {
     const view_t *v = ctx;
     char line[24], name[8];
     int j = v->follow;
+    power_cfg_t pc;
+    power_get(&pc);
     header("POWER");
     if (j < 0) {
         gfx_text(10, 80, "NO CHANNELS ON", GREY, 2);
@@ -331,11 +386,22 @@ static void paint_power_gauge(void *ctx) {
     channel_name(v->cfg.slot[j].mhz, name, sizeof(name));
     snprintf(line, sizeof(line), "%s %u", name, v->cfg.slot[j].mhz);
     header_right(line, pilot[j]);
-    float db = dbfs_of(v->st.slot[j].rssi);
-    gauge(160, 150, 100, v->st.slot[j].rssi / 255.0f, pilot[j], CARD);
-    snprintf(line, sizeof(line), "%.1f", (double)db);
-    gfx_text(160 - gfx_text_width(line, 4) / 2, 104, line, WHITE, 4);
-    gfx_text(160 - gfx_text_width("DBFS", 2) / 2, 140, "DBFS", GREY, 2);
+    uint8_t r = v->st.slot[j].rssi;
+    if (pc.calibrated) {
+        /* Gauge over 1 mW .. 1 W (0-30 dBm). */
+        float dbm = power_dbm(r);
+        gauge(160, 150, 100, dbm / 30.0f, pilot[j], CARD);
+        float mw = power_mw(dbm);
+        snprintf(line, sizeof(line), mw >= 10 ? "%.0f MW" : "%.1f MW", (double)mw);
+        gfx_text(160 - gfx_text_width(line, 4) / 2, 104, line, WHITE, 4);
+        snprintf(line, sizeof(line), "%.1f DBM", (double)dbm);
+        gfx_text(160 - gfx_text_width(line, 2) / 2, 140, line, GREY, 2);
+    } else {
+        gauge(160, 150, 100, r / 255.0f, pilot[j], CARD);
+        snprintf(line, sizeof(line), "%.1f", (double)dbfs_of(r));
+        gfx_text(160 - gfx_text_width(line, 4) / 2, 104, line, WHITE, 4);
+        gfx_text(160 - gfx_text_width("DBFS", 2) / 2, 140, "DBFS", GREY, 2);
+    }
 }
 
 /* ---- Radio test (milestone 2): one channel's level and spectrum ---- */
@@ -344,7 +410,7 @@ static void paint_radio_test(void *ctx) {
     const ui_radio_status_t *r = ctx;
     char line[40];
     header("RADIO TEST");
-    if (app_get_mode() != APP_MODE_TEST) {
+    if (app_radio_user() != APP_MODE_TEST) {
         gfx_text(10, 60, "SEND MODE TEST TO START", GREY, 2);
         return;
     }
@@ -403,6 +469,7 @@ static void ui_task(void *arg) {
 
 esp_err_t ui_start(void) {
     trace = calloc(NODE_SLOTS, TRACE_W);
+    sweep_copy = malloc(SCAN_POINTS * sizeof(float));
     /* Low priority: the radio's timing matters more than the screen's. */
     return xTaskCreate(ui_task, "ui", 4096, NULL, 2, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
