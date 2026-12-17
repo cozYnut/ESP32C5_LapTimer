@@ -41,6 +41,16 @@ idf.py build
 idf.py -p <port> flash monitor
 ```
 
+## Using it with FPVTrackside (RotorHazard node mode)
+
+1. Install a RotorHazard server on the laptop and add the timer's USB serial
+   port to its `SERIAL_PORTS` setting. The timer shows up as 8 nodes.
+2. In FPVTrackside, add a RotorHazard timing system at `localhost` and turn its
+   "Lean mode" off so the marshal screen is available.
+3. Frequencies and enter/exit levels come from the server; the timer saves them.
+
+Not tested on hardware yet.
+
 ## References
 
 All code in this repository is written for this project. These projects were

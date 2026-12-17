@@ -116,11 +116,14 @@ static void radio_test_task(void *arg) {
     }
 }
 
-/* Until FPVTrackside is connected (milestones 4 and 6), laps go to the console. */
+/* Laps on the console, when LAPS ON asks for them (the port is RotorHazard's
+ * otherwise, and must stay quiet). */
+extern volatile bool console_print_laps;
+
 static void lap_print_task(void *arg) {
     node_lap_t lap;
     for (;;)
-        if (node_next_lap(&lap, 1000))
+        if (node_next_lap(&lap, 1000) && console_print_laps)
             printf("LAP slot %u lap %u time %lld ms peak %u\n", lap.slot + 1, lap.lap,
                    (long long)(lap.time_us / 1000), lap.peak);
 }
@@ -156,5 +159,7 @@ void app_main(void) {
     if ((e = node_start()) != ESP_OK) ESP_LOGE(TAG, "node: %s", esp_err_to_name(e));
     app_set_mode(APP_MODE_NODE);
     xTaskCreate(lap_print_task, "lap_print", 3072, NULL, 3, NULL);
-    printf("ESP32C5_LapTimer ready. HELP lists commands.\n");
+    /* From here on the USB port speaks only when asked (RotorHazard expects
+     * that of a node); LOG ON brings the log back. */
+    esp_log_level_set("*", ESP_LOG_NONE);
 }
