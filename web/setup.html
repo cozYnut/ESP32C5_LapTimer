@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<!-- ESP32C5_LapTimer setup page. GPL-3.0.
+     Open this file in Chrome or Edge on a computer (Web Serial), plug in the
+     timer, press Connect. Close it before FPVTrackside or RotorHazard use the
+     port: only one program can have the port open. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C5 Lap Timer setup</title>
+<style>
+  :root {
+    --bg: #0b0d10; --card: #1a1d22; --line: #2a2e35; --text: #f2f2f2; --dim: #9aa0a8; --accent: #42d4f4; --warn: #f58231;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  #state { color: var(--dim); font-size: 14px; }
+  main { padding: 20px 24px; max-width: 1100px; }
+  button { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .4; cursor: default; }
+  section { margin-bottom: 26px; }
+  h2 { font-size: 14px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 10px; }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-size: 12px; color: var(--dim); font-weight: 500; padding: 4px 8px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--line); font-size: 14px; vertical-align: middle; }
+  select, input { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 5px 6px; font: inherit; font-size: 14px; }
+  input[type=number] { width: 64px; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; }
+  .meter { position: relative; height: 18px; width: 260px; background: var(--card); border-radius: 4px; overflow: hidden; }
+  .meter .bar { position: absolute; left: 0; top: 0; bottom: 0; }
+  .meter .peak { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff8; }
+  .meter .mark { position: absolute; top: -2px; bottom: -2px; width: 2px; }
+  .mark.enter { background: #fff; } .mark.exit { background: #888; }
+  .num { font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  label { font-size: 14px; color: var(--dim); }
+  #laps { font-family: ui-monospace, Menlo, monospace; font-size: 13px; background: var(--card); border-radius: 6px; padding: 10px; height: 160px; overflow: auto; white-space: pre; }
+  .note { color: var(--dim); font-size: 13px; max-width: 760px; line-height: 1.5; }
+  .crossing td { background: #ffffff0d; }
+</style>
+</head>
+<body>
+<header>
+  <h1>C5 Lap Timer</h1>
+  <button id="connect" class="primary">Connect</button>
+  <span id="state">Not connected</span>
+</header>
+<main>
+  <p class="note" id="support"></p>
+
+  <section>
+    <h2>Pilots</h2>
+    <table>
+      <thead><tr><th></th><th>Channel</th><th>MHz</th><th>Signal (peak, enter, exit)</th><th>Enter</th><th>Exit</th><th>Laps</th><th>Last lap</th><th></th></tr></thead>
+      <tbody id="slots"></tbody>
+    </table>
+    <div class="row" style="margin-top:10px">
+      <button id="peaks">Reset peaks</button>
+      <span class="note">To calibrate: reset peaks, fly each quad through the gate, then press "Set from peak" on each row. Enter is set a little below the peak, exit lower.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Timing</h2>
+    <div class="row">
+      <label>Minimum lap (s) <input id="minlap" type="number" step="0.5" min="0" max="60"></label>
+      <label>Smoothing (0-99) <input id="smooth" type="number" min="0" max="99"></label>
+      <button id="save">Save</button>
+      <span style="flex:1"></span>
+      <button id="start">Start race</button>
+      <button id="stop">Stop race</button>
+      <span id="round" class="note num"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Laps</h2>
+    <div id="laps"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const COLORS = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#b04ad8", "#42d4f4", "#f032e6"];
+const BANDS = {
+  R: [5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917],
+  A: [5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725],
+  B: [5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866],
+  E: [5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945],
+  F: [5740, 5760, 5780, 5800, 5820, 5840, 5860, 5880],
+};
+const $ = id => document.getElementById(id);
+let port = null, writer = null, last = null, editing = false;
+
+function channelOf(mhz) {
+  for (const [b, list] of Object.entries(BANDS)) {
+    const i = list.indexOf(mhz);
+    if (i >= 0) return b + (i + 1);
+  }
+  return mhz ? "custom" : "off";
+}
+
+/* ---- Serial ---- */
+async function send(line) {
+  if (!writer) return;
+  await writer.write(new TextEncoder().encode(line.toUpperCase() + "\n"));
+}
+
+async function connect() {
+  if (port) { await disconnect(); return; }
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    await port.open({ baudRate: 115200 });
+  } catch (e) {
+    port = null;
+    $("state").textContent = "Could not open the port: " + e.message;
+    return;
+  }
+  writer = port.writable.getWriter();
+  $("connect").textContent = "Disconnect";
+  $("state").textContent = "Connected";
+  readLoop();
+  await send("LAPS ON");
+  poll();
+}
+
+async function disconnect() {
+  const p = port;
+  port = null;
+  try { await send("LAPS OFF"); } catch (e) {}
+  try { writer.releaseLock(); } catch (e) {}
+  writer = null;
+  try { await p.close(); } catch (e) {}
+  $("connect").textContent = "Connect";
+  $("state").textContent = "Not connected";
+}
+
+async function readLoop() {
+  const reader = port.readable.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  try {
+    while (port) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        line(buf.slice(0, nl).trim());
+        buf = buf.slice(nl + 1);
+      }
+      if (buf.length > 4096) buf = "";
+    }
+  } catch (e) {
+    $("state").textContent = "Connection lost";
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function line(t) {
+  if (t.startsWith("{")) {
+    try { last = JSON.parse(t); render(); } catch (e) {}
+  } else if (t.startsWith("LAP ")) {
+    const m = t.match(/LAP slot (\d+) lap (\d+) time (\d+) ms peak (\d+)/);
+    if (m) addLap(+m[1], +m[2], +m[3]);
+  }
+}
+
+async function poll() {
+  while (port) {
+    await send("JSON");
+    await new Promise(r => setTimeout(r, 250));
+  }
+}
+
+/* ---- Pilots table ---- */
+function buildRows() {
+  const body = $("slots");
+  body.innerHTML = "";
+  for (let j = 0; j < 8; j++) {
+    const tr = document.createElement("tr");
+    tr.id = "row" + j;
+    const opts = ['<option value="off">Off</option>']
+      .concat(Object.entries(BANDS).flatMap(([b, l]) => l.map((f, i) => `<option value="${b}${i + 1}">${b}${i + 1} (${f})</option>`)))
+      .concat(['<option value="custom">Custom</option>']).join("");
+    tr.innerHTML = `
+      <td><span class="dot" style="background:${COLORS[j]}"></span> ${j + 1}</td>
+      <td><select id="ch${j}">${opts}</select></td>
+      <td><input id="mhz${j}" type="number" min="5000" max="6000" style="width:72px"></td>
+      <td><div class="meter"><div class="bar" id="bar${j}" style="background:${COLORS[j]}"></div>
+          <div class="peak" id="pk${j}"></div><div class="mark enter" id="en${j}"></div><div class="mark exit" id="ex${j}"></div></div>
+          <span class="num note" id="val${j}"></span></td>
+      <td><input id="enter${j}" type="number" min="0" max="255"></td>
+      <td><input id="exit${j}" type="number" min="0" max="255"></td>
+      <td class="num" id="laps${j}"></td>
+      <td class="num" id="last${j}"></td>
+      <td><button id="cal${j}">Set from peak</button></td>`;
+    body.appendChild(tr);
+    $("ch" + j).onchange = () => {
+      const v = $("ch" + j).value;
+      if (v === "off") send(`SLOT ${j + 1} OFF`);
+      else if (v !== "custom") send(`SLOT ${j + 1} ${BANDS[v[0]][+v.slice(1) - 1]}`);
+    };
+    $("mhz" + j).onchange = () => send(`SLOT ${j + 1} ${+$("mhz" + j).value}`);
+    const levels = () => send(`THRESH ${j + 1} ${+$("enter" + j).value} ${+$("exit" + j).value}`);
+    $("enter" + j).onchange = levels;
+    $("exit" + j).onchange = levels;
+    $("cal" + j).onclick = () => {
+      const s = last && last.slots[j];
+      if (!s) return;
+      /* Enter a bit under the peak, exit halfway down to the floor. */
+      const enter = Math.max(1, Math.round(s.peak - (s.peak - s.nadir) * 0.15));
+      const exit = Math.max(0, Math.round(s.nadir + (enter - s.nadir) * 0.6));
+      send(`THRESH ${j + 1} ${enter} ${exit}`);
+    };
+  }
+  for (const el of document.querySelectorAll("input, select")) {
+    el.addEventListener("focus", () => editing = true);
+    el.addEventListener("blur", () => editing = false);
+  }
+}
+
+function render() {
+  const d = last;
+  $("state").textContent = `Connected · ${d.link === "LAPRF" ? "LapRF mode" : "USB"} · ${d.racing ? "racing" : d.running ? "timing" : "stopped"}`;
+  $("round").textContent = `round ${(d.round_us / 1000).toFixed(1)} ms`;
+  if (!editing) {
+    $("minlap").value = (d.minlap / 1000).toFixed(1);
+    $("smooth").value = d.smooth;
+  }
+  d.slots.forEach((s, j) => {
+    const pct = v => (v / 255 * 100).toFixed(1) + "%";
+    $("bar" + j).style.width = s.mhz ? pct(s.rssi) : "0";
+    $("pk" + j).style.left = pct(s.peak);
+    $("en" + j).style.left = pct(s.enter);
+    $("ex" + j).style.left = pct(s.exit);
+    $("val" + j).textContent = s.mhz ? ` ${s.rssi} (peak ${s.peak})` : "";
+    $("laps" + j).textContent = s.mhz ? s.laps : "";
+    $("last" + j).textContent = s.mhz && s.last_ms ? (s.last_ms / 1000).toFixed(2) + " s" : "";
+    $("row" + j).className = s.cross ? "crossing" : "";
+    if (!editing) {
+      $("ch" + j).value = channelOf(s.mhz);
+      $("mhz" + j).value = s.mhz || "";
+      $("enter" + j).value = s.enter;
+      $("exit" + j).value = s.exit;
+    }
+  });
+}
+
+function addLap(slot, lap, ms) {
+  const el = $("laps");
+  const t = (ms / 1000).toFixed(2).padStart(8);
+  el.textContent += `pilot ${slot}  ${lap === 0 ? "start  " : "lap " + String(lap).padEnd(3)}  at ${t} s\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ---- Buttons ---- */
+$("connect").onclick = connect;
+$("peaks").onclick = () => send("PEAKS");
+$("start").onclick = () => { $("laps").textContent = ""; send("RACE START"); };
+$("stop").onclick = () => send("RACE STOP");
+$("save").onclick = () => {
+  send(`MINLAP ${Math.round(+$("minlap").value * 1000)}`);
+  send(`SMOOTH ${+$("smooth").value}`);
+};
+
+buildRows();
+if (!("serial" in navigator)) {
+  $("support").textContent = "This browser can't open USB serial ports. Use Chrome or Edge on a Mac or Windows computer.";
+  $("connect").disabled = true;
+}
+</script>
+</body>
+</html>

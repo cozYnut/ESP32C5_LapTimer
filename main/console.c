@@ -15,8 +15,10 @@
  *   RSSI              levels, peaks and the hop round time
  *   RACE START|STOP   count passes (start clears laps)
  *   FORGETDC          measure DC again at every channel
+ *   PEAKS             start every slot's peak and nadir over
  *   LAPS ON|OFF       print each lap as it happens (off at boot)
  *   LOG ON|OFF        system log messages (off at boot)
+ *   JSON              settings and live levels on one line, for the setup page
  *
  * The same USB port also carries the RotorHazard node protocol (rh.c), so
  * the timer stays silent unless asked, and LapRF packets (laprf.c), which
@@ -48,7 +50,7 @@ volatile bool console_print_laps;
 static void help(void) {
     printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n"
            "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
-           "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF\n"
+           "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF JSON PEAKS\n"
            "Type commands in capitals.\n");
 }
 
@@ -62,6 +64,31 @@ static void info(void) {
     printf("ESP32C5_LapTimer m3  test freq %u MHz  rate %lu Hz  samples %u  screen %s\n", app_radio_test.mhz,
            (unsigned long)radio_rate_hz(app_radio_test.rate), app_radio_test.samples,
            ui_screen_name(ui_screen()));
+}
+
+/* One line of JSON for web/setup.html. */
+static void json(void) {
+    node_cfg_t c;
+    node_status_t st;
+    node_get_cfg(&c);
+    node_get_status(&st);
+    printf("{\"mode\":\"%s\",\"link\":\"%s\",\"minlap\":%u,\"smooth\":%u,\"running\":%d,\"racing\":%d,"
+           "\"round_us\":%lu,\"slots\":[",
+           app_get_mode() == APP_MODE_TEST ? "TEST" : "NODE", laprf_active() ? "LAPRF" : "USB", c.min_lap_ms,
+           c.smoothing, st.running, st.racing, (unsigned long)st.loop_us);
+    for (unsigned j = 0; j < NODE_SLOTS; j++) {
+        const node_slot_status_t *s = &st.slot[j];
+        printf("%s{\"mhz\":%u,\"enter\":%u,\"exit\":%u,\"rssi\":%u,\"peak\":%u,\"nadir\":%u,\"cross\":%d,"
+               "\"laps\":%u,\"last_ms\":%lu}",
+               j ? "," : "", c.slot[j].mhz, c.slot[j].enter, c.slot[j].exit, s->rssi, s->peak, s->nadir, s->crossing,
+               s->laps, (unsigned long)s->last_lap_ms);
+    }
+    printf("]}\n");
+}
+
+/* PEAKS: start each slot's peak and nadir over (for calibrating). */
+static void reset_peaks(void) {
+    for (unsigned j = 0; j < NODE_SLOTS; j++) node_reset_peaks(j);
 }
 
 static void rssi(void) {
@@ -181,6 +208,11 @@ static void handle(char *line) {
         printf("OK\n");
     } else if (!strcmp(cmd, "FORGETDC")) {
         radio_forget_dc();
+        printf("OK\n");
+    } else if (!strcmp(cmd, "JSON")) {
+        json();
+    } else if (!strcmp(cmd, "PEAKS")) {
+        reset_peaks();
         printf("OK\n");
     } else if (!strcmp(cmd, "LAPS") && arg) {
         console_print_laps = !strcmp(arg, "ON");
