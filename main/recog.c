@@ -48,8 +48,19 @@ unsigned recog_find_blocks(const float *sweep, recog_block_t *out, unsigned max)
             if (sweep[i] > peak) peak = sweep[i], pk = i;
         /* Width at -10 dB from the top, and how flat that top is. */
         int lo = pk, hi = pk;
-        while (lo > a && sweep[lo - 1] >= peak - 10) lo--;
-        while (hi < b && sweep[hi + 1] >= peak - 10) hi++;
+        /* A dip of one or two points (a step edge) doesn't end it. */
+        for (;;) {
+            if (lo > a && sweep[lo - 1] >= peak - 10) lo--;
+            else if (lo > a + 1 && sweep[lo - 2] >= peak - 10) lo -= 2;
+            else if (lo > a + 2 && sweep[lo - 3] >= peak - 10) lo -= 3;
+            else break;
+        }
+        for (;;) {
+            if (hi < b && sweep[hi + 1] >= peak - 10) hi++;
+            else if (hi < b - 1 && sweep[hi + 2] >= peak - 10) hi += 2;
+            else if (hi < b - 2 && sweep[hi + 3] >= peak - 10) hi += 3;
+            else break;
+        }
         double sum = 0;
         for (int i = lo; i <= hi; i++) sum += sweep[i];
         float mean = (float)(sum / (hi - lo + 1));
@@ -208,23 +219,20 @@ static const uint16_t hdzero[] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917
 
 signal_kind_t recog_classify(const recog_block_t *b, const recog_dwell_t *d) {
     unsigned width = b->hi_mhz - b->lo_mhz + 1;
-    bool flat = b->top_spread_db < 3.0f;
     bool has_dwell = d && d->samples;
     /* DJI: comes and goes in a 2.5 ms frame. */
     if (has_dwell && d->frame_ms >= 2.0f && d->frame_ms <= 3.0f && width >= 8) return SIG_DJI;
     /* Wi-Fi: ~18-20 MHz on a Wi-Fi channel, sent in bursts. */
     if (width >= 14 && width <= 22 && wifi_channel(b->centre_mhz) && has_dwell && d->duty < 0.9f)
         return d->duty < 0.05f ? SIG_WIFI_IDLE : SIG_WIFI_BUSY;
-    if (flat && has_dwell && d->duty > 0.95f && near_any(b->centre_mhz, hdzero, sizeof(hdzero) / 2, 2) &&
-        ((width >= 22 && width <= 31) || (width >= 14 && width <= 22)))
-        return SIG_HDZERO;
-    if (flat && width >= 12 && width <= 31) return SIG_DIGITAL;
-    /* Analog FM video: a peaked shape, mostly a carrier with sidebands. In
-     * one short capture it is often a single narrow spike that looks flat
-     * (board test, R1-R8: 70 of 71 unnamed analog readings were 1-3 MHz
-     * wide with spread <= 3.2 dB), so narrow and always on is analog too. */
-    if (width < 12 && (!has_dwell || d->duty > 0.9f)) return SIG_ANALOG;
-    if (!flat && width <= 30 && (!has_dwell || d->duty > 0.9f)) return SIG_ANALOG;
+    if (has_dwell && d->duty <= 0.9f) return SIG_UNKNOWN;
+    /* Always on: width tells video kinds apart (board test, 2026-12-17:
+     * analog FM in one short capture 1-6 MHz, mostly 1-2; HDZero 10-25,
+     * mostly 23-25). The top's flatness didn't: HDZero's spread was
+     * 2.1-5.1 dB, the same as analog's. */
+    if (width < 8) return SIG_ANALOG;
+    if (width >= 10 && width <= 31 && near_any(b->centre_mhz, hdzero, sizeof(hdzero) / 2, 3)) return SIG_HDZERO;
+    if (width <= 31) return SIG_DIGITAL;
     return SIG_UNKNOWN;
 }
 

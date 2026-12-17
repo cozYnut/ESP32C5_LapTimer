@@ -145,6 +145,38 @@ static float mhz_power(int offset_mhz) {
     return acc > 1e-15 ? 10.0f * log10f((float)acc) : -150.0f;
 }
 
+/* Each step's response falls off towards its edges (3-7 dB where two steps
+ * meet, board test). The noise floor has the same shape, so the median over
+ * the band's steps of each offset in a step, against the middle offsets,
+ * learns it (slowly, so a few signals don't move it), and it is taken out. */
+static float step_shape[STEP_MHZ];
+static bool step_shape_ok;
+
+static int cmp_f(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void flatten(float *pts) {
+    float med[STEP_MHZ], col[STEPS];
+    for (int m = 0; m < STEP_MHZ; m++) {
+        for (int s = 0; s < STEPS; s++) col[s] = pts[s * STEP_MHZ + m];
+        qsort(col, STEPS, sizeof(float), cmp_f);
+        med[m] = col[STEPS / 2];
+    }
+    float mid = 0;
+    for (int m = STEP_MHZ / 2 - 3; m < STEP_MHZ / 2 + 3; m++) mid += med[m];
+    mid /= 6;
+    for (int m = 0; m < STEP_MHZ; m++) {
+        float shape = med[m] - mid;
+        if (shape > 0) shape = 0; /* only ever lift the edges */
+        step_shape[m] = step_shape_ok ? 0.9f * step_shape[m] + 0.1f * shape : shape;
+    }
+    step_shape_ok = true;
+    for (int s = 0; s < STEPS; s++)
+        for (int m = 0; m < STEP_MHZ; m++) pts[s * STEP_MHZ + m] -= step_shape[m];
+}
+
 static void scan_task(void *arg) {
     for (;;) {
         if (!want_running) {
@@ -180,6 +212,7 @@ static void scan_task(void *arg) {
             vTaskDelay(1); /* let the screen and USB run */
         }
         if (!complete || !want_running) continue;
+        flatten(building);
         if (fall) {
             uint8_t *row = fall + fall_head * SCAN_POINTS;
             for (unsigned k = 0; k < SCAN_POINTS; k++) row[k] = scanner_level(building[k]);
