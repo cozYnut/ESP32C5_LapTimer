@@ -19,8 +19,9 @@
  *   LOG ON|OFF        system log messages (off at boot)
  *
  * The same USB port also carries the RotorHazard node protocol (rh.c), so
- * the timer stays silent unless asked. A text command must start with a
- * capital letter other than Q; RotorHazard's command bytes never do. */
+ * the timer stays silent unless asked, and LapRF packets (laprf.c), which
+ * start with 'Z' (0x5A). A text command must start with a capital letter
+ * other than Q or Z; RotorHazard's command bytes never do. */
 #include "console.h"
 
 #include <ctype.h>
@@ -31,11 +32,13 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "node.h"
+#include "laprf.h"
 #include "rh.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "ui.h"
 
 extern void app_print_level(void);
@@ -190,9 +193,14 @@ static void handle(char *line) {
     }
 }
 
+static SemaphoreHandle_t out_lock;
+
+/* Replies and records come from several tasks; one at a time on the port. */
 static void host_write(const uint8_t *data, unsigned n) {
+    xSemaphoreTake(out_lock, portMAX_DELAY);
     fwrite(data, 1, n, stdout);
     fflush(stdout);
+    xSemaphoreGive(out_lock);
 }
 
 /* A text line that stops arriving is dropped, so a stray byte can't hold
@@ -200,7 +208,7 @@ static void host_write(const uint8_t *data, unsigned n) {
 #define LINE_TIMEOUT_MS 500
 
 static bool text_start(uint8_t b) {
-    return b >= 'A' && b <= 'Z' && b != 'Q';
+    return b >= 'A' && b <= 'Y' && b != 'Q'; /* Q: RotorHazard, Z: LapRF */
 }
 
 static void console_task(void *arg) {
@@ -218,6 +226,8 @@ static void console_task(void *arg) {
             uint8_t b = buf[k];
             if (rh_busy()) {
                 rh_byte(b, now);
+            } else if (laprf_in_packet() || (!in_line && b == LAPRF_SOR)) {
+                laprf_byte(b);
             } else if (in_line) {
                 if (b == '\r' || b == '\n') {
                     line[len] = 0;
@@ -233,6 +243,7 @@ static void console_task(void *arg) {
                 line[len++] = (char)b;
                 line_ms = now;
             } else if (b != '\r' && b != '\n' && b != ' ') {
+                laprf_stop(); /* RotorHazard is talking now */
                 rh_byte(b, now);
             }
         }
@@ -244,6 +255,9 @@ esp_err_t console_start(void) {
     esp_err_t e = usb_serial_jtag_driver_install(&cfg);
     if (e != ESP_OK) return e;
     usb_serial_jtag_vfs_use_driver(); /* stdout through the driver; input is read from it directly */
+    out_lock = xSemaphoreCreateMutex();
+    if (!out_lock) return ESP_ERR_NO_MEM;
     rh_init(host_write);
+    laprf_init(host_write);
     return xTaskCreate(console_task, "console", 4096, NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

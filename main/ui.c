@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "node.h"
+#include "laprf.h"
 #include "rh.h"
 
 #define BG      RGB(11, 13, 16)
@@ -156,7 +157,7 @@ static void paint_race(void *ctx) {
                  (unsigned)(t / 100 % 10));
         header_right(line, WHITE);
     } else {
-        header(v->rh_connected ? "ROTORHAZARD" : "READY");
+        header(laprf_active() ? "LAPRF" : v->rh_connected ? "ROTORHAZARD" : "READY");
         header_right(v->st.running ? "TIMING" : "STOPPED", v->st.running ? ACCENT : WARN);
     }
     for (unsigned j = 0; j < NODE_SLOTS; j++) {
@@ -276,7 +277,7 @@ static void paint_settings(void *ctx) {
     const view_t *v = ctx;
     char buf[16];
     header("SETTINGS");
-    tile(0, "LINK", v->rh_connected ? "RH" : "USB");
+    tile(0, "LINK", laprf_active() ? "LAPRF" : v->rh_connected ? "RH" : "USB");
     snprintf(buf, sizeof(buf), "%u.%uS", v->cfg.min_lap_ms / 1000, v->cfg.min_lap_ms / 100 % 10);
     tile(1, "MIN LAP", buf);
     snprintf(buf, sizeof(buf), "%u", v->cfg.smoothing);

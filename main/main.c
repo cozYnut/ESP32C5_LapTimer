@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/uart_ll.h"
+#include "laprf.h"
 #include "node.h"
 #include "nvs_flash.h"
 #include "radio.h"
@@ -116,16 +117,19 @@ static void radio_test_task(void *arg) {
     }
 }
 
-/* Laps on the console, when LAPS ON asks for them (the port is RotorHazard's
- * otherwise, and must stay quiet). */
+/* Each lap goes to FPVTrackside in LapRF mode, and to the console when LAPS
+ * ON asks for it (the port must otherwise stay quiet for RotorHazard). */
 extern volatile bool console_print_laps;
 
 static void lap_print_task(void *arg) {
     node_lap_t lap;
-    for (;;)
-        if (node_next_lap(&lap, 1000) && console_print_laps)
+    for (;;) {
+        if (!node_next_lap(&lap, 1000)) continue;
+        laprf_send_lap(&lap); /* in LapRF mode only */
+        if (console_print_laps && !laprf_active())
             printf("LAP slot %u lap %u time %lld ms peak %u\n", lap.slot + 1, lap.lap,
                    (long long)(lap.time_us / 1000), lap.peak);
+    }
 }
 
 void app_main(void) {
@@ -158,7 +162,7 @@ void app_main(void) {
     xTaskCreate(radio_test_task, "radio_test", 6144, NULL, 5, NULL);
     if ((e = node_start()) != ESP_OK) ESP_LOGE(TAG, "node: %s", esp_err_to_name(e));
     app_set_mode(APP_MODE_NODE);
-    xTaskCreate(lap_print_task, "lap_print", 3072, NULL, 3, NULL);
+    xTaskCreate(lap_print_task, "laps", 3072, NULL, 3, NULL);
     /* From here on the USB port speaks only when asked (RotorHazard expects
      * that of a node); LOG ON brings the log back. */
     esp_log_level_set("*", ESP_LOG_NONE);

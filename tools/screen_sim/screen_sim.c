@@ -22,6 +22,7 @@ esp_err_t display_init(void){return 0;}
 #include "rh.h"
 app_mode_t app_get_mode(void){return APP_MODE_NODE;}
 uint32_t rh_last_command_ms(void){return 0;}
+bool laprf_active(void){return false;}
 void node_get_status(node_status_t*s){}
 void node_get_cfg(node_cfg_t*c){}
 uint32_t radio_rate_hz(radio_rate_t r){return 0;}

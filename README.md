@@ -51,6 +51,12 @@ idf.py -p <port> flash monitor
 
 Not tested on hardware yet.
 
+## Using it with FPVTrackside (LapRF mode, for practice)
+
+No other software is needed. In FPVTrackside, add a LapRF (USB) timing system
+and pick the timer's serial port. FPVTrackside sends the pilots' frequencies and
+starts and stops races. This mode has no marshal screen.
+
 ## References
 
 All code in this repository is written for this project. These projects were
