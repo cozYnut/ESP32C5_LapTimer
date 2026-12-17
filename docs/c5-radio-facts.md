@@ -80,3 +80,14 @@ commit; the C5 PHY functions used here are the same in v5.5.5): another ESP-IDF 
 Code, `.data` and `.bss` must end below 0x40820000 (`main/radio_bank.ld` fails
 the link otherwise). With Wi-Fi linked in, about 9 KB is left under the bank,
 so large buffers go on the heap, which never hands out the reserved bank.
+
+## Reusing a DC measurement (5 GHz)
+
+A 5 GHz DC measurement writes two tables in `phy_param`: 272 bytes at +384 and
+56 bytes at +912. The gain-table load (`phy_set_rx_gain_table`) reads them.
+Saving those bytes after a measurement and writing them back before the next
+tune to the same frequency (then `phy_chip_set_chan_ana` and the gain-table
+load) stands in for measuring again, so hopping over 8 channels doesn't
+re-measure at every hop. widscan58 found these offsets by comparing
+`phy_param` across calibrations; it also restores 14 bytes of IQ correction at
++222, which we don't touch because we never re-measure IQ.

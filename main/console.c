@@ -6,7 +6,15 @@
  *   SAMPLES <n>       samples per capture (256..16380)
  *   RECAL             re-measure receive DC at the current frequency
  *   LEVEL             print the last measurement
- *   SCREEN <n>|NEXT   show a screen */
+ *   SCREEN <n>|NEXT   show a screen
+ *   MODE TEST|NODE    single-channel radio test, or the lap timer
+ *   SLOT <1-8> <mhz>|OFF            set a pilot's channel
+ *   THRESH <1-8> <enter> <exit>     pass levels (RSSI 0-255)
+ *   MINLAP <ms>       shortest lap counted
+ *   SMOOTH <0-99>     RSSI smoothing
+ *   RSSI              levels, peaks and the hop round time
+ *   RACE START|STOP   count passes (start clears laps)
+ *   FORGETDC          measure DC again at every channel */
 #include "console.h"
 
 #include <ctype.h>
@@ -14,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "app.h"
+#include "node.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
@@ -23,13 +32,47 @@
 extern void app_print_level(void);
 
 static void help(void) {
-    printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n");
+    printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n"
+           "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
+           "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC\n");
 }
 
 static void info(void) {
-    printf("ESP32C5_LapTimer m1  freq %u MHz  rate %lu Hz  samples %u  screen %s\n", app_radio_test.mhz,
+    node_cfg_t c;
+    node_get_cfg(&c);
+    printf("mode %s  minlap %u ms  smooth %u\n", app_get_mode() == APP_MODE_TEST ? "TEST" : "NODE",
+           c.min_lap_ms, c.smoothing);
+    for (unsigned j = 0; j < NODE_SLOTS; j++)
+        printf("slot %u  %u MHz  enter %u  exit %u\n", j + 1, c.slot[j].mhz, c.slot[j].enter, c.slot[j].exit);
+    printf("ESP32C5_LapTimer m3  test freq %u MHz  rate %lu Hz  samples %u  screen %s\n", app_radio_test.mhz,
            (unsigned long)radio_rate_hz(app_radio_test.rate), app_radio_test.samples,
            ui_screen_name(ui_screen()));
+}
+
+static void rssi(void) {
+    node_status_t st;
+    node_get_status(&st);
+    uint32_t measures, restores;
+    radio_dc_stats(&measures, &restores);
+    printf("%s%s  round %lu us  dc measured %lu reused %lu\n", st.running ? "hopping" : "stopped",
+           st.racing ? " racing" : "", (unsigned long)st.loop_us, (unsigned long)measures,
+           (unsigned long)restores);
+    for (unsigned j = 0; j < NODE_SLOTS; j++) {
+        const node_slot_status_t *s = &st.slot[j];
+        printf("slot %u  rssi %3u  peak %3u  nadir %3u  laps %u%s\n", j + 1, s->rssi, s->peak, s->nadir, s->laps,
+               s->crossing ? "  CROSSING" : "");
+    }
+}
+
+/* Slot argument 1-8 to index 0-7, or -1. */
+static int slot_arg(const char *a) {
+    int n = a ? atoi(a) : 0;
+    return n >= 1 && n <= NODE_SLOTS ? n - 1 : -1;
+}
+
+static void set_cfg(const node_cfg_t *c) {
+    esp_err_t e = node_set_cfg(c);
+    printf(e == ESP_OK ? "OK\n" : "ERR %s\n", esp_err_to_name(e));
 }
 
 static void handle(char *line) {
@@ -76,6 +119,54 @@ static void handle(char *line) {
         else
             ui_set_screen((screen_t)strtoul(arg, NULL, 10));
         printf("OK %s\n", ui_screen_name(ui_screen()));
+    } else if (!strcmp(cmd, "MODE") && arg) {
+        if (!strcmp(arg, "TEST")) app_set_mode(APP_MODE_TEST);
+        else if (!strcmp(arg, "NODE")) app_set_mode(APP_MODE_NODE);
+        else return (void)printf("ERR TEST or NODE\n");
+        printf("OK\n");
+    } else if (!strcmp(cmd, "SLOT") && arg) {
+        int j = slot_arg(arg);
+        char *v = strtok(NULL, " \t");
+        if (j < 0 || !v) return (void)printf("ERR SLOT <1-8> <mhz>|OFF\n");
+        node_cfg_t c;
+        node_get_cfg(&c);
+        c.slot[j].mhz = strcmp(v, "OFF") ? (uint16_t)strtoul(v, NULL, 10) : 0;
+        set_cfg(&c);
+    } else if (!strcmp(cmd, "THRESH") && arg) {
+        int j = slot_arg(arg);
+        char *en = strtok(NULL, " \t"), *ex = strtok(NULL, " \t");
+        if (j < 0 || !en || !ex) return (void)printf("ERR THRESH <1-8> <enter> <exit>\n");
+        node_cfg_t c;
+        node_get_cfg(&c);
+        unsigned enter = strtoul(en, NULL, 10), exit = strtoul(ex, NULL, 10);
+        if (enter > 255 || exit > enter) return (void)printf("ERR need exit <= enter <= 255\n");
+        c.slot[j].enter = enter;
+        c.slot[j].exit = exit;
+        set_cfg(&c);
+    } else if (!strcmp(cmd, "MINLAP") && arg) {
+        node_cfg_t c;
+        node_get_cfg(&c);
+        unsigned ms = strtoul(arg, NULL, 10);
+        if (ms > 60000) return (void)printf("ERR 0-60000\n");
+        c.min_lap_ms = ms;
+        set_cfg(&c);
+    } else if (!strcmp(cmd, "SMOOTH") && arg) {
+        node_cfg_t c;
+        node_get_cfg(&c);
+        unsigned v = strtoul(arg, NULL, 10);
+        if (v > 99) return (void)printf("ERR 0-99\n");
+        c.smoothing = v;
+        set_cfg(&c);
+    } else if (!strcmp(cmd, "RSSI")) {
+        rssi();
+    } else if (!strcmp(cmd, "RACE") && arg) {
+        if (!strcmp(arg, "START")) node_race_start();
+        else if (!strcmp(arg, "STOP")) node_race_stop();
+        else return (void)printf("ERR START or STOP\n");
+        printf("OK\n");
+    } else if (!strcmp(cmd, "FORGETDC")) {
+        radio_forget_dc();
+        printf("OK\n");
     } else {
         printf("ERR command (HELP lists them)\n");
     }
