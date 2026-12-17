@@ -192,7 +192,7 @@ void app_main(void) {
     if ((e = scanner_start()) != ESP_OK) ESP_LOGE(TAG, "scanner: %s", esp_err_to_name(e));
     app_set_mode(APP_MODE_NODE);
     xTaskCreate(radio_owner_task, "radio_owner", 3072, NULL, 4, NULL);
-    xTaskCreate(lap_print_task, "laps", 3072, NULL, 3, NULL);
+    xTaskCreate(lap_print_task, "laps", 3072, NULL, 7, NULL);
     /* From here on the USB port speaks only when asked (RotorHazard expects
      * that of a node); LOG ON brings the log back. */
     esp_log_level_set("*", ESP_LOG_NONE);

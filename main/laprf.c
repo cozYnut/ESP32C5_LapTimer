@@ -299,5 +299,5 @@ static void status_task(void *arg) {
 
 void laprf_init(laprf_write_fn write) {
     send = write;
-    xTaskCreate(status_task, "laprf_status", 3072, NULL, 3, NULL);
+    xTaskCreate(status_task, "laprf_status", 3072, NULL, 7, NULL);
 }

@@ -1,8 +1,8 @@
-#include <stdlib.h>
 /* Signal measurements on raw radio samples. GPL-3.0. */
 #include "dsp.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "radio.h"
 
@@ -88,9 +88,17 @@ unsigned dsp_spectrum(const uint32_t *words, unsigned n, unsigned nfft, float *o
     unsigned frames = n / nfft;
     for (unsigned f = 0; f < frames; f++) {
         const uint32_t *w = words + f * nfft;
+        /* Take the frame's mean (the receiver's leftover DC) out before the
+         * window: windowed, it spreads into the bins either side of DC. */
+        int32_t si = 0, sq = 0;
         for (unsigned j = 0; j < nfft; j++) {
-            frame_buf[2 * j] = radio_word_i(w[j]) * window[j];
-            frame_buf[2 * j + 1] = radio_word_q(w[j]) * window[j];
+            si += radio_word_i(w[j]);
+            sq += radio_word_q(w[j]);
+        }
+        float mi = (float)si / nfft, mq = (float)sq / nfft;
+        for (unsigned j = 0; j < nfft; j++) {
+            frame_buf[2 * j] = (radio_word_i(w[j]) - mi) * window[j];
+            frame_buf[2 * j + 1] = (radio_word_q(w[j]) - mq) * window[j];
         }
         fft(frame_buf, nfft);
         for (unsigned k = 0; k < nfft; k++) {
@@ -116,7 +124,7 @@ float dsp_band_dbfs(const float *spectrum, unsigned nfft, uint32_t rate_hz, int3
     if (hi > (int)nfft - 1) hi = nfft - 1;
     double acc = 0;
     for (int k = lo; k <= hi; k++) {
-        if (k == (int)nfft / 2) continue;
+        if (abs(k - (int)nfft / 2) <= 1) continue; /* DC and its window skirt */
         acc += powf(10.0f, spectrum[k] / 10.0f);
     }
     return acc > 1e-20 ? 10.0f * log10f((float)acc) : -200.0f;

@@ -16,6 +16,7 @@ unsigned dsp_spectrum(const uint32_t *words, unsigned n, unsigned nfft, float *o
 
 /* Total power of the bins within half_width_hz of offset_hz from the tuned
  * frequency, from a dsp_spectrum result, in dBFS. The bin at the tuned
- * frequency itself is skipped (it holds the receiver's leftover DC). */
+ * frequency and the one either side are skipped (the receiver's leftover DC
+ * and its window skirt). */
 float dsp_band_dbfs(const float *spectrum, unsigned nfft, uint32_t rate_hz, int32_t offset_hz,
                     uint32_t half_width_hz);

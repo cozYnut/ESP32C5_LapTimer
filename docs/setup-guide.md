@@ -103,6 +103,9 @@ with a DJI unit if you have one.
 | Problem | What to try |
 |---|---|
 | FPVTrackside can't find the timer in LapRF mode | Close the setup page and any serial terminal. If the timer restarts each time FPVTrackside opens the port, report it: the port probe may reset the board |
+| The timer restarts when a program opens or closes the port | Tested on the board: opening the port with DTR and RTS both on does not reset it, but dropping both lines together can (the chip's USB reset). In a terminal program, leave DTR and RTS on |
 | RotorHazard finds no nodes | Check the port name in `SERIAL_PORTS`, and that nothing else has the port open |
 | Laps missed or doubled | Recalibrate from the setup page. Raise the minimum lap. Lower Smoothing for faster quads |
 | Commands do nothing in a terminal | Type them in capitals and end with Enter |
+| RSSI reads high on every channel | Type `INFO`: gain should say `manual 45`. `GAIN 45` sets it back |
+| The spectrum screen stays empty | Type `INFO` and check `largest block`: the scanner needs about 4 KB, its waterfall another 17 KB |

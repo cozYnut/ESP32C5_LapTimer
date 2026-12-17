@@ -41,6 +41,14 @@ unsigned radio_frequency(void);
 void radio_forget_dc(void);
 void radio_dc_stats(uint32_t *measures, uint32_t *restores);
 
+/* Tune timing since the last call (count, average and worst in us); resets. */
+void radio_tune_stats(uint32_t *count, uint32_t *avg_us, uint32_t *max_us);
+
+/* Receive gain: manual (fixed code, default 45, capped at the highest code
+ * the PHY calibrated) or the PHY's automatic gain. RSSI needs manual. */
+void radio_set_gain(bool manual, unsigned code);
+void radio_get_gain(bool *manual, unsigned *code, unsigned *max_code);
+
 /* Capture n raw samples (n <= RADIO_MAX_SAMPLES) at rate. On success *words
  * points at the samples, valid until the next capture. Returns
  * ESP_ERR_TIMEOUT on a short capture, ESP_ERR_INVALID_SIZE on an overrun.

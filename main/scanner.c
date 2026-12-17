@@ -98,13 +98,14 @@ const uint8_t *scanner_waterfall_row(unsigned k) {
 }
 
 /* Power in one MHz around offset_mhz from the centre, from the FFT bins. The
- * DC bin is skipped (the receiver's leftover DC sits there). */
+ * DC bin and the one either side are skipped (the receiver's leftover DC
+ * and its window skirt). */
 static float mhz_power(int offset_mhz) {
     float lo = (offset_mhz - 0.5f) * 1e6f / BIN_HZ + NFFT / 2, hi = (offset_mhz + 0.5f) * 1e6f / BIN_HZ + NFFT / 2;
     double acc = 0;
     int n = 0;
     for (int k = (int)ceilf(lo); k < (int)ceilf(hi); k++) {
-        if (k == NFFT / 2 || k < 0 || k >= NFFT) continue;
+        if (abs(k - NFFT / 2) <= 1 || k < 0 || k >= NFFT) continue;
         acc += powf(10.0f, spectrum[k] / 10.0f);
         n++;
     }
@@ -122,6 +123,10 @@ static void scan_task(void *arg) {
             continue;
         }
         is_running = true;
+        /* The waterfall (16.8 KB) is taken the first time the spectrum
+         * runs, not at boot; without it the scanner still runs, the
+         * screen just shows no history. */
+        if (!fall) fall = calloc(SCAN_ROWS, SCAN_POINTS);
         if (dwell_req_mhz) { /* bench test from the console */
             unsigned mhz = dwell_req_mhz, ms = dwell_req_ms;
             dwell_req_mhz = 0;
@@ -145,12 +150,16 @@ static void scan_task(void *arg) {
             vTaskDelay(1); /* let the screen and USB run */
         }
         if (!complete || !want_running) continue;
-        uint8_t *row = fall + fall_head * SCAN_POINTS;
-        for (unsigned k = 0; k < SCAN_POINTS; k++) row[k] = scanner_level(building[k]);
+        if (fall) {
+            uint8_t *row = fall + fall_head * SCAN_POINTS;
+            for (unsigned k = 0; k < SCAN_POINTS; k++) row[k] = scanner_level(building[k]);
+        }
         taskENTER_CRITICAL(&mux);
         memcpy(sweep, building, SCAN_POINTS * sizeof(float));
-        fall_head = (fall_head + 1) % SCAN_ROWS;
-        if (fall_rows < SCAN_ROWS) fall_rows++;
+        if (fall) {
+            fall_head = (fall_head + 1) % SCAN_ROWS;
+            if (fall_rows < SCAN_ROWS) fall_rows++;
+        }
         sweeps++;
         taskEXIT_CRITICAL(&mux);
         if (sweeps % RECOG_EVERY == 0) recognise();
@@ -161,7 +170,6 @@ esp_err_t scanner_start(void) {
     spectrum = malloc(NFFT * sizeof(float));
     building = malloc(SCAN_POINTS * sizeof(float));
     sweep = malloc(SCAN_POINTS * sizeof(float));
-    fall = calloc(SCAN_ROWS, SCAN_POINTS);
-    if (!spectrum || !building || !sweep || !fall) return ESP_ERR_NO_MEM;
+    if (!spectrum || !building || !sweep) return ESP_ERR_NO_MEM;
     return xTaskCreate(scan_task, "scan", 4096, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
