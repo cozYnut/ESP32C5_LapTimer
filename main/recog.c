@@ -230,7 +230,7 @@ signal_kind_t recog_classify(const recog_block_t *b, const recog_dwell_t *d) {
      * analog FM in one short capture 1-6 MHz, mostly 1-2; HDZero 10-25,
      * mostly 23-25). The top's flatness didn't: HDZero's spread was
      * 2.1-5.1 dB, the same as analog's. */
-    if (width < 8) return SIG_ANALOG;
+    if (width < 10) return SIG_ANALOG;
     if (width >= 10 && width <= 31 && near_any(b->centre_mhz, hdzero, sizeof(hdzero) / 2, 3)) return SIG_HDZERO;
     if (width <= 31) return SIG_DIGITAL;
     return SIG_UNKNOWN;
@@ -242,8 +242,19 @@ const char *recog_name(signal_kind_t k) {
 }
 
 /* Band-channel name if mhz is within 3 MHz of one, else "". */
-static void nearest_channel(unsigned mhz, char *out, unsigned n) {
+static void nearest_channel(unsigned mhz, char *out, unsigned n, bool raceband_first) {
     static const char bands[] = "RABEF";
+    /* HDZero sits on Raceband (and F2, F4): a block cut short at a step edge
+     * can centre a few MHz off, so for HDZero take the nearest R channel
+     * within 6 MHz before any other band. */
+    if (raceband_first) {
+        static const uint16_t r[8] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917};
+        for (unsigned c = 0; c < 8; c++)
+            if ((unsigned)abs((int)mhz - (int)r[c]) <= 6) {
+                snprintf(out, n, "R%u", c + 1);
+                return;
+            }
+    }
     static const uint16_t f[5][8] = {
         {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917}, {5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725},
         {5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866}, {5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945},
@@ -267,7 +278,7 @@ void recog_label(const recog_result_t *r, char *out, unsigned n) {
         break;
     case SIG_ANALOG:
     case SIG_HDZERO:
-        nearest_channel(r->block.centre_mhz, ch, sizeof(ch));
+        nearest_channel(r->block.centre_mhz, ch, sizeof(ch), r->kind == SIG_HDZERO);
         snprintf(out, n, "%s%s%s", recog_name(r->kind), ch[0] ? " " : "", ch);
         break;
     default: snprintf(out, n, "%s", recog_name(r->kind)); break;
