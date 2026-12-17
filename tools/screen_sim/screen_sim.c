@@ -25,9 +25,8 @@ app_mode_t app_radio_user(void){return APP_MODE_SCAN;}
 #include "scanner.h"
 #include "power.h"
 #include <math.h>
-static float sim_sweep[SCAN_POINTS]; static uint8_t sim_fall[SCAN_ROWS][SCAN_POINTS];
+static float sim_sweep[SCAN_POINTS];
 bool scanner_get_sweep(float*o,uint32_t*n){memcpy(o,sim_sweep,sizeof sim_sweep);if(n)*n=5;return true;}
-const uint8_t*scanner_waterfall_row(unsigned k){return k<SCAN_ROWS?sim_fall[k]:NULL;}
 unsigned scanner_get_signals(recog_result_t*o,unsigned m){recog_result_t r[3]={{{5650,5666,5658,-35,6},{0},SIG_ANALOG},{{5728,5748,5738,-52,0.5f},{0},SIG_DJI},{{5757,5773,5765,-60,0.5f},{0},SIG_WIFI_IDLE}};unsigned n=m<3?m:3;memcpy(o,r,n*sizeof r[0]);return n;}
 void recog_label(const recog_result_t*r,char*o,unsigned n){const char*t[]={"?","ANALOG R1","DJI","HDZERO","DIGITAL","WIFI 153","WIFI 153 IDLE"};snprintf(o,n,"%s",t[r->kind]);}
 static power_cfg_t sim_pc={true,-20.0f,40.0f};
@@ -49,9 +48,9 @@ int main(void){
   trace=calloc(8,TRACE_W); for(int k=0;k<TRACE_W;k++){float t=k/40.0f;int val=60+(int)(110*expf(-powf(fmodf(t,2.2f)-1.1f,2)*20));trace[2*TRACE_W+k]=val;}
   v.follow=2; v.now_ms=102600;
   /* A sweep: noise, an analog carrier on R1, a wide flat digital block, Wi-Fi at 5765. */
-  for(int k=0;k<SCAN_POINTS;k++){float m=SCAN_START_MHZ+k, d=-88+3*sinf(k*1.7f);
-    d=fmaxf(d,-35-0.9f*fabsf(m-5658)*fabsf(m-5658)/4); if(m>5728&&m<5748)d=fmaxf(d,-52); if(fabsf(m-5765)<9)d=fmaxf(d,-60);
-    sim_sweep[k]=d; for(int r=0;r<SCAN_ROWS;r++){float e=d+((r*7+k)%5)-2; if(fabsf(m-5765)<9&&(r%3))e=-88; sim_fall[r][k]=scanner_level(e);} }
+  for(int k=0;k<SCAN_POINTS;k++){float m=SCAN_START_MHZ+k, d=-66+2.5f*sinf(k*1.7f);
+    d=fmaxf(d,-30-0.9f*fabsf(m-5658)*fabsf(m-5658)/4); if(m>5720&&m<5745)d=fmaxf(d,-40+((k*3)%4)); if(fabsf(m-5765)<9)d=fmaxf(d,-52);
+    sim_sweep[k]=d; }
   sim_pc.offset_db=19.3f; sweep_copy=malloc(SCAN_POINTS*sizeof(float));
   const char*n[]={"race","s1","s2","p1","c1","t2","m1","m2"};
   for(int s=0;s<8;s++){display_frame(BG,painters[s],&v);char f[32];sprintf(f,"%s.ppm",n[s]);save(f);}

@@ -27,8 +27,6 @@
 static float *spectrum; /* NFFT */
 static float *building; /* SCAN_POINTS */
 static float *sweep;    /* SCAN_POINTS, last complete */
-static uint8_t *fall;   /* SCAN_ROWS x SCAN_POINTS ring */
-static unsigned fall_head, fall_rows;
 static uint32_t sweeps;
 static volatile bool want_running, is_running;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -122,11 +120,6 @@ bool scanner_get_sweep(float *out, uint32_t *count) {
     return have;
 }
 
-const uint8_t *scanner_waterfall_row(unsigned k) {
-    if (!fall || k >= fall_rows) return NULL;
-    return fall + ((fall_head + SCAN_ROWS - 1 - k) % SCAN_ROWS) * SCAN_POINTS;
-}
-
 /* Power in one MHz around offset_mhz from the centre, from the FFT bins. The
  * DC bin and the one either side are skipped (the receiver's leftover DC
  * and its window skirt). */
@@ -185,10 +178,6 @@ static void scan_task(void *arg) {
             continue;
         }
         is_running = true;
-        /* The waterfall (16.8 KB) is taken the first time the spectrum
-         * runs, not at boot; without it the scanner still runs, the
-         * screen just shows no history. */
-        if (!fall) fall = calloc(SCAN_ROWS, SCAN_POINTS);
         if (dwell_req_mhz) { /* bench test from the console */
             unsigned mhz = dwell_req_mhz, ms = dwell_req_ms;
             dwell_req_mhz = 0;
@@ -213,16 +202,8 @@ static void scan_task(void *arg) {
         }
         if (!complete || !want_running) continue;
         flatten(building);
-        if (fall) {
-            uint8_t *row = fall + fall_head * SCAN_POINTS;
-            for (unsigned k = 0; k < SCAN_POINTS; k++) row[k] = scanner_level(building[k]);
-        }
         taskENTER_CRITICAL(&mux);
         memcpy(sweep, building, SCAN_POINTS * sizeof(float));
-        if (fall) {
-            fall_head = (fall_head + 1) % SCAN_ROWS;
-            if (fall_rows < SCAN_ROWS) fall_rows++;
-        }
         sweeps++;
         taskEXIT_CRITICAL(&mux);
         if (sweeps % RECOG_EVERY == 0) recognise();
