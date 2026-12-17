@@ -1,8 +1,10 @@
 /* Band scanner. GPL-3.0. See scanner.h.
  *
- * Each step tunes to a centre, captures 2048 samples at 40 MS/s (+-20 MHz)
- * and keeps the middle 30 MHz of its spectrum, where the receive filter is
- * flat, as 30 one-MHz points. Ten steps 30 MHz apart cover the band. */
+ * Each step tunes to a centre, captures 1024 samples at 40 MS/s (+-20 MHz)
+ * and keeps the middle 20 MHz of its spectrum as 20 one-MHz points.
+ * Fifteen steps 20 MHz apart cover the band. The first board test kept
+ * 30 MHz and the receive filter's roll-off made a dip at every step edge,
+ * which hid channels near them (e.g. 5765, 5825 MHz). */
 #include "scanner.h"
 
 #include <math.h>
@@ -14,9 +16,9 @@
 #include <stdio.h>
 #include "radio.h"
 
-#define STEP_MHZ 30
+#define STEP_MHZ 20
 #define STEPS (SCAN_POINTS / STEP_MHZ)
-#define CAPTURE_N 2048
+#define CAPTURE_N 1024
 #define CAPTURE_RATE RADIO_RATE_40M
 #define NFFT 256
 #define BIN_HZ (40000000.0f / NFFT)
@@ -137,7 +139,7 @@ static void scan_task(void *arg) {
         }
         bool complete = true;
         for (unsigned s = 0; s < STEPS && want_running; s++) {
-            /* Step s covers SCAN_START + 30 s .. +29; its centre is +15. */
+            /* Step s covers SCAN_START + 20 s .. +19; its centre is +10. */
             unsigned centre = SCAN_START_MHZ + s * STEP_MHZ + STEP_MHZ / 2;
             const uint32_t *words;
             if (radio_tune(centre, false) != ESP_OK ||

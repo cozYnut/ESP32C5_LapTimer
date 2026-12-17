@@ -15,7 +15,7 @@
 /* Captures for the dwell: 512 samples at 20 MS/s (26 us, +-10 MHz). */
 #define DWELL_N 512
 #define DWELL_RATE RADIO_RATE_20M
-#define DWELL_MAX 3000
+#define DWELL_MAX 2000
 /* On/off timeline resolution for the period search. */
 #define BIN_US 250
 
@@ -77,11 +77,12 @@ unsigned recog_find_blocks(const float *sweep, recog_block_t *out, unsigned max)
 
 bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) {
     memset(d, 0, sizeof(*d));
-    int64_t *t = malloc(DWELL_MAX * sizeof(int64_t));
-    float *p = malloc(DWELL_MAX * sizeof(float));
-    float *sorted = malloc(DWELL_MAX * sizeof(float));
+    /* 12 KB in two pieces (the first board test had a 15 KB largest block
+     * with the scanner running): times in us, powers in 0.1 dB. */
+    uint32_t *t = malloc(DWELL_MAX * sizeof(uint32_t));
+    int16_t *p = malloc(DWELL_MAX * sizeof(int16_t));
     bool ok = false;
-    if (!t || !p || !sorted || radio_tune(mhz, false) != ESP_OK) goto done;
+    if (!t || !p || radio_tune(mhz, false) != ESP_OK) goto done;
 
     int64_t start = esp_timer_get_time(), end = start + (int64_t)ms * 1000;
     unsigned n = 0;
@@ -89,8 +90,9 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
         const uint32_t *words;
         int64_t now = esp_timer_get_time();
         if (radio_capture(DWELL_N, DWELL_RATE, &words, NULL) != ESP_OK) continue;
-        t[n] = now - start;
-        p[n] = dsp_power_dbfs(words, DWELL_N);
+        t[n] = (uint32_t)(now - start);
+        float db = dsp_power_dbfs(words, DWELL_N);
+        p[n] = (int16_t)(db < -300.0f ? -3000 : (int)lroundf(db * 10.0f));
         n++;
     }
     if (n < 20) goto done;
@@ -101,11 +103,17 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
     /* "On" means 6 dB over the receiver's own noise: quiet_dbfs, measured
      * the same way on an empty frequency. Without it, the quietest tenth of
      * the dwell stands in (which can't tell always-on from always-off). */
-    memcpy(sorted, p, n * sizeof(float));
-    qsort(sorted, n, sizeof(float), cmp_float);
-    float floor_db = sorted[n / 10];
+    /* The quietest tenth, from a histogram in 0.5 dB steps (-150..0 dBFS). */
+    uint16_t hist[300] = {0};
+    for (unsigned i = 0; i < n; i++) {
+        int b = (p[i] + 1500) / 5;
+        hist[b < 0 ? 0 : b > 299 ? 299 : b]++;
+    }
+    unsigned below = 0, b = 0;
+    while (b < 299 && below + hist[b] <= n / 10) below += hist[b++];
+    float floor_db = b * 0.5f - 150.0f;
     d->noise_dbfs = floor_db;
-    float on = (isnan(quiet_dbfs) ? floor_db : quiet_dbfs) + 6.0f;
+    int16_t on = (int16_t)lroundf(((isnan(quiet_dbfs) ? floor_db : quiet_dbfs) + 6.0f) * 10.0f);
 
     unsigned on_count = 0;
     bool prev = false;
@@ -155,7 +163,6 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
 done:
     free(t);
     free(p);
-    free(sorted);
     return ok;
 }
 

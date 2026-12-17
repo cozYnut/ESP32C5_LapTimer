@@ -51,6 +51,12 @@ The board's factory firmware is backed up, so it can be put back if wanted.
    9. Radio test
 
    If nothing happens, BOOT isn't on GPIO28.
+
+   On the race screen, press BOOT twice quickly to start a race, and twice
+   again to stop it. A single press there moves on after a short pause
+   (0.4 s) while the timer waits for a possible second press. When
+   FPVTrackside or RotorHazard is connected, they start and stop the race
+   and the double press does nothing.
 3. Open a serial terminal at 115200 and type `HELP` (in capitals). For the
    radio test, type `MODE TEST` and `FREQ 5800`, then switch a VTX on 5800 on
    and off nearby. The level on the radio test screen should jump.

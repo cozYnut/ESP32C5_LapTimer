@@ -10,19 +10,20 @@
 
 float dsp_power_dbfs(const uint32_t *words, unsigned n) {
     if (!n) return -200.0f;
-    int64_t si = 0, sq = 0;
+    /* Whole numbers only: the C5 has no FPU, and the float version of this
+     * loop cost ~3 ms a hop. Power less the mean: (sum x^2 - (sum x)^2 / n) / n. */
+    int32_t si = 0, sq = 0;
+    int64_t ss = 0;
     for (unsigned j = 0; j < n; j++) {
-        si += radio_word_i(words[j]);
-        sq += radio_word_q(words[j]);
+        int32_t i = radio_word_i(words[j]), q = radio_word_q(words[j]);
+        si += i;
+        sq += q;
+        ss += i * i + q * q; /* < 2^19 per sample */
     }
-    float mi = (float)si / n, mq = (float)sq / n;
-    double acc = 0;
-    for (unsigned j = 0; j < n; j++) {
-        float i = radio_word_i(words[j]) - mi, q = radio_word_q(words[j]) - mq;
-        acc += i * i + q * q;
-    }
-    double p = acc / n / FULL_SCALE_POWER;
-    return p > 1e-20 ? 10.0f * log10f((float)p) : -200.0f;
+    int64_t ac = ss - ((int64_t)si * si + (int64_t)sq * sq) / n;
+    if (ac <= 0) return -200.0f;
+    float p = (float)ac / ((float)n * FULL_SCALE_POWER);
+    return 10.0f * log10f(p);
 }
 
 /* In-place radix-2 complex FFT on interleaved re/im floats. */
