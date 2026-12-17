@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "main.c" "radio.c" "dsp.c" "display.c" "font.c" "ui.c" "button.c" "console.c" "node.c"
+    SRCS "main.c" "radio.c" "dsp.c" "display.c" "font.c" "ui.c" "button.c" "console.c" "node.c" "rh.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_wifi esp_phy esp_hw_support esp_timer nvs_flash esp_lcd
+    REQUIRES esp_wifi esp_phy esp_hw_support esp_timer nvs_flash esp_lcd esp_app_format
              esp_driver_gpio esp_driver_spi esp_driver_usb_serial_jtag esp_driver_uart)
 
 # The radio's sample-dump bank must stay free of code and data (radio.c).

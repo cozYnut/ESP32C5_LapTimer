@@ -14,7 +14,13 @@
  *   SMOOTH <0-99>     RSSI smoothing
  *   RSSI              levels, peaks and the hop round time
  *   RACE START|STOP   count passes (start clears laps)
- *   FORGETDC          measure DC again at every channel */
+ *   FORGETDC          measure DC again at every channel
+ *   LAPS ON|OFF       print each lap as it happens (off at boot)
+ *   LOG ON|OFF        system log messages (off at boot)
+ *
+ * The same USB port also carries the RotorHazard node protocol (rh.c), so
+ * the timer stays silent unless asked. A text command must start with a
+ * capital letter other than Q; RotorHazard's command bytes never do. */
 #include "console.h"
 
 #include <ctype.h>
@@ -22,7 +28,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "app.h"
+#include "esp_log.h"
+#include "esp_timer.h"
 #include "node.h"
+#include "rh.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
@@ -31,10 +40,13 @@
 
 extern void app_print_level(void);
 
+volatile bool console_print_laps;
+
 static void help(void) {
     printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n"
            "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
-           "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC\n");
+           "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF\n"
+           "Type commands in capitals.\n");
 }
 
 static void info(void) {
@@ -167,26 +179,62 @@ static void handle(char *line) {
     } else if (!strcmp(cmd, "FORGETDC")) {
         radio_forget_dc();
         printf("OK\n");
+    } else if (!strcmp(cmd, "LAPS") && arg) {
+        console_print_laps = !strcmp(arg, "ON");
+        printf("OK\n");
+    } else if (!strcmp(cmd, "LOG") && arg) {
+        esp_log_level_set("*", strcmp(arg, "ON") ? ESP_LOG_NONE : ESP_LOG_INFO);
+        printf("OK\n");
     } else {
         printf("ERR command (HELP lists them)\n");
     }
 }
 
+static void host_write(const uint8_t *data, unsigned n) {
+    fwrite(data, 1, n, stdout);
+    fflush(stdout);
+}
+
+/* A text line that stops arriving is dropped, so a stray byte can't hold
+ * back RotorHazard's commands. */
+#define LINE_TIMEOUT_MS 500
+
+static bool text_start(uint8_t b) {
+    return b >= 'A' && b <= 'Z' && b != 'Q';
+}
+
 static void console_task(void *arg) {
     char line[64];
     size_t len = 0;
+    bool in_line = false;
+    uint32_t line_ms = 0;
+    uint8_t buf[64];
     for (;;) {
-        int c = getchar();
-        if (c == EOF) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
-        if (c == '\r' || c == '\n') {
-            line[len] = 0;
-            if (len) handle(line);
-            len = 0;
-        } else if (len < sizeof(line) - 1) {
-            line[len++] = (char)c;
+        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(20));
+        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        rh_poll(now);
+        if (in_line && now - line_ms > LINE_TIMEOUT_MS) in_line = false;
+        for (int k = 0; k < n; k++) {
+            uint8_t b = buf[k];
+            if (rh_busy()) {
+                rh_byte(b, now);
+            } else if (in_line) {
+                if (b == '\r' || b == '\n') {
+                    line[len] = 0;
+                    in_line = false;
+                    handle(line);
+                } else if (len < sizeof(line) - 1) {
+                    line[len++] = (char)b;
+                }
+                line_ms = now;
+            } else if (text_start(b)) {
+                in_line = true;
+                len = 0;
+                line[len++] = (char)b;
+                line_ms = now;
+            } else if (b != '\r' && b != '\n' && b != ' ') {
+                rh_byte(b, now);
+            }
         }
     }
 }
@@ -195,7 +243,7 @@ esp_err_t console_start(void) {
     usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     esp_err_t e = usb_serial_jtag_driver_install(&cfg);
     if (e != ESP_OK) return e;
-    usb_serial_jtag_vfs_use_driver(); /* blocking stdin/stdout through the driver */
-    setvbuf(stdin, NULL, _IONBF, 0);
+    usb_serial_jtag_vfs_use_driver(); /* stdout through the driver; input is read from it directly */
+    rh_init(host_write);
     return xTaskCreate(console_task, "console", 4096, NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

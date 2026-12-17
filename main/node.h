@@ -34,6 +34,16 @@ typedef struct {
     uint8_t peak;     /* RSSI at the pass */
 } node_lap_t;
 
+/* One turning point of a slot's RSSI: a peak or a nadir, flat for
+ * duration_ms from first_ms (ms since boot). The RotorHazard server builds its
+ * RSSI history (the marshal page) from these. */
+typedef struct {
+    bool peak;
+    uint8_t level;
+    uint32_t first_ms;
+    uint16_t duration_ms;
+} node_extremum_t;
+
 typedef struct {
     uint8_t rssi;       /* smoothed, now */
     uint8_t peak;       /* highest since start (or since the last reset) */
@@ -41,6 +51,12 @@ typedef struct {
     bool crossing;
     uint16_t laps;      /* passes this race, holeshot included */
     int64_t last_pass_us;
+    /* Every pass since the slot was last reset, race or not (RotorHazard
+     * counts its own laps from these): */
+    uint32_t passes;
+    uint32_t pass_ms;   /* time of the last pass, ms since boot */
+    uint8_t pass_peak;  /* RSSI at the last pass */
+    uint8_t pass_nadir; /* lowest RSSI since the last pass */
 } node_slot_status_t;
 
 typedef struct {
@@ -65,6 +81,16 @@ void node_race_start(void);
 void node_race_stop(void);
 
 void node_get_status(node_status_t *st);
+
+/* Per-slot changes, as a timing host sends them; saved only when changed. */
+esp_err_t node_set_slot_mhz(unsigned slot, uint16_t mhz); /* 0 or outside 5000-6000: off */
+esp_err_t node_set_slot_levels(unsigned slot, int enter, int exit); /* -1 keeps a level */
+/* End a slot's crossing now, without counting a pass. */
+void node_force_end_crossing(unsigned slot);
+/* Oldest unread extremum of a slot. */
+bool node_pop_extremum(unsigned slot, node_extremum_t *e);
+/* Forget a slot's levels, passes and history. */
+void node_reset_slot(unsigned slot);
 
 /* Wait up to timeout_ms for the next lap. */
 bool node_next_lap(node_lap_t *lap, uint32_t timeout_ms);
