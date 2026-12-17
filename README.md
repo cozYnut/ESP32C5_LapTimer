@@ -25,6 +25,10 @@ Status: early development. Nothing here is tested on real hardware yet.
 ESP32-C5 (4 MB flash, no PSRAM), 1.47" 172 x 320 ST7789 screen, BOOT and RESET
 buttons, USB-Serial/JTAG.
 
+## Setup guide
+
+Step by step from a new board to timing laps: [docs/setup-guide.md](docs/setup-guide.md).
+
 ## Building
 
 Needs ESP-IDF **v5.5.5** (the version the radio code is checked against, see
