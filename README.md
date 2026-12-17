@@ -1,0 +1,58 @@
+# ESP32C5_LapTimer
+
+An 8-channel 5.8 GHz FPV lap timer, scanner and spectrum analyzer that runs on a
+single ESP32-C5 with a small LCD, and plugs into a laptop over USB.
+
+Status: early development. Nothing here is tested on real hardware yet.
+
+## Goals
+
+- 8 pilots at once, timed by the C5's own 5 GHz radio (no RX5808 modules).
+- FPVTrackside over one USB cable, in two modes:
+  - **RotorHazard mode**: the board is a RotorHazard node; a RotorHazard server
+    runs on the same laptop and FPVTrackside connects to it. This gives
+    FPVTrackside's marshal screen.
+  - **LapRF mode**: the board answers as an ImmersionRC LapRF 8-way, with no
+    other software on the laptop.
+- A screen that only displays: race (pilot cards), signal, spectrum, channels,
+  settings and power meter. The BOOT button flips to the next screen.
+- All setup from a browser page over USB, or from FPVTrackside.
+- A spectrum view that names analog, DJI, HDZero and Wi-Fi signals.
+
+## Hardware
+
+[Waveshare ESP32-C5-LCD-1.47](https://docs.waveshare.com/ESP32-C5-LCD-1.47):
+ESP32-C5 (4 MB flash, no PSRAM), 1.47" 172 x 320 ST7789 screen, BOOT and RESET
+buttons, USB-Serial/JTAG.
+
+## Building
+
+Needs ESP-IDF at commit `25fe69f946311abdaf9ad56591f25fedbc20ac98` (the commit
+the radio code is checked against, see `docs/c5-radio-facts.md`).
+
+```sh
+. $IDF_PATH/export.sh
+idf.py set-target esp32c5
+idf.py build
+idf.py -p <port> flash monitor
+```
+
+## References
+
+All code in this repository is written for this project. These projects were
+read to learn how things work; no code is copied from them:
+
+- [esp-sdr](https://github.com/ESPARGOS/esp-sdr): how to capture raw I/Q from the
+  ESP32-C5 radio. Its README states that the capture mechanism itself is not
+  covered by copyright and may be implemented independently.
+- [widscan58](https://github.com/CapnBry/widscan58): an ESP32-C5 5.8 GHz
+  scanner and RotorHazard node.
+- [RotorHazard](https://github.com/RotorHazard/RotorHazard): the serial node
+  protocol, implemented here from its documented behaviour.
+- [FPVTracksideCore](https://github.com/uewepuep/FPVTracksideCore): how
+  FPVTrackside talks to LapRF and RotorHazard timers.
+- [fpvDROID](https://github.com/Auburn/fpvDROID): how its sweep names signals.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
