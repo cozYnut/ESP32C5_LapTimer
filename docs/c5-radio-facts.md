@@ -91,3 +91,12 @@ load) stands in for measuring again, so hopping over 8 channels doesn't
 re-measure at every hop. widscan58 found these offsets by comparing
 `phy_param` across calibrations; it also restores 14 bytes of IQ correction at
 +222, which we don't touch because we never re-measure IQ.
+
+## Spectrum direction (measured on the board)
+
+The captured I/Q has the spectrum mirrored: a VTX on 5806 MHz with the
+receiver tuned to 5815 MHz showed 9 MHz *below* the tune, not above it.
+`dsp_spectrum` negates Q (conjugates) to put it right. Total power, which
+the lap timer uses, doesn't depend on the direction. Restoring the DC tables
+alone is enough before the channel setup; the analog setup and gain-table load
+that were here first cost ~4 ms a hop and were dropped.

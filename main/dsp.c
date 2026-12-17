@@ -99,7 +99,10 @@ unsigned dsp_spectrum(const uint32_t *words, unsigned n, unsigned nfft, float *o
         float mi = (float)si / nfft, mq = (float)sq / nfft;
         for (unsigned j = 0; j < nfft; j++) {
             frame_buf[2 * j] = (radio_word_i(w[j]) - mi) * window[j];
-            frame_buf[2 * j + 1] = (radio_word_q(w[j]) - mq) * window[j];
+            /* Q negated: the C5's samples come out with the spectrum
+             * mirrored (board test: a VTX 9 MHz above the tuned frequency
+             * showed 9 MHz below it), so conjugate to put it right. */
+            frame_buf[2 * j + 1] = -(radio_word_q(w[j]) - mq) * window[j];
         }
         fft(frame_buf, nfft);
         for (unsigned k = 0; k < nfft; k++) {
