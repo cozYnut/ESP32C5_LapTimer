@@ -238,36 +238,49 @@ static void paint_signal_trace(void *ctx) {
     }
 }
 
-/* ---- P1: sweep and waterfall ---- */
+/* ---- P1: sweep ---- */
 
 static float *sweep_copy; /* SCAN_POINTS, on the heap */
 
-/* Waterfall colour for a level 0-255: dark, through blue and cyan, to yellow. */
-static uint16_t heat(uint8_t v) {
-    if (v < 64) return RGB(11, 13, 16 + v);
-    if (v < 128) return RGB(0, (v - 64) * 3, 80 + (v - 64) * 2);
-    if (v < 192) return RGB((v - 128) * 2, 200 + (v - 128) / 2, 208 - (v - 128) * 3);
-    return RGB(128 + (v - 192) * 2, 230, 20);
+static int cmp_level(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
 }
+
+/* The sweep fills the screen down to the channel names. The noise floor is
+ * not drawn: the plot starts 8 dB above the sweep's median (board test, 332
+ * empty sweeps: 99.9% of points within 5.1 dB of it) and tops out at
+ * -10 dBFS. */
+#define SPEC_X0 10
+#define SPEC_TOP 32
+#define SPEC_BASE 136
+#define SPEC_ABOVE_FLOOR_DB 8.0f
+#define SPEC_TOP_DBFS -10.0f
 
 static void paint_spectrum(void *ctx) {
     const view_t *v = ctx;
     header("SPECTRUM");
     bool scanning = app_radio_user() == APP_MODE_SCAN;
     header_right(scanning ? "5645-5945" : "PAUSED", scanning ? GREY : WARN);
-    const int x0 = 10, top = 32, base = 104, h = base - top;
+    const int x0 = SPEC_X0, top = SPEC_TOP, base = SPEC_BASE, h = base - top;
     gfx_fill(x0, top, SCAN_POINTS, h, CARD);
+    /* Raceband guide lines, so a peak can be read against a channel. */
+    for (unsigned c = 0; c < 8; c++) gfx_vline(x0 + band_mhz[0][c] - SCAN_START_MHZ, top, h, BG);
     uint32_t n = 0;
     bool have = sweep_copy && scanner_get_sweep(sweep_copy, &n);
     if (!scanning && !have) {
-        gfx_text(x0 + 10, top + 20, "SCAN PAUSED WHILE TIMING", GREY, 1);
-        gfx_text(x0 + 10, top + 34, "(RACE, ROTORHAZARD OR LAPRF)", DIM, 1);
+        gfx_text(x0 + 10, top + 30, "SCAN PAUSED WHILE TIMING", GREY, 1);
+        gfx_text(x0 + 10, top + 44, "(RACE, ROTORHAZARD OR LAPRF)", DIM, 1);
     } else if (!have) {
-        gfx_text(x0 + 10, top + 30, "SCANNING...", GREY, 1);
+        gfx_text(x0 + 10, top + 40, "SCANNING...", GREY, 2);
     } else {
-        /* -100 dBFS at the bottom, -20 at the top. */
+        static float sorted[SCAN_POINTS];
+        memcpy(sorted, sweep_copy, sizeof(sorted));
+        qsort(sorted, SCAN_POINTS, sizeof(float), cmp_level);
+        float lo = sorted[SCAN_POINTS / 2] + SPEC_ABOVE_FLOOR_DB;
+        float hi = SPEC_TOP_DBFS > lo + 20.0f ? SPEC_TOP_DBFS : lo + 20.0f;
         for (int k = 0; k < SCAN_POINTS; k++) {
-            float f = (sweep_copy[k] + 100.0f) / 80.0f;
+            float f = (sweep_copy[k] - lo) / (hi - lo);
             int bh = f <= 0 ? 0 : f >= 1 ? h : (int)(f * h);
             if (bh) gfx_vline(x0 + k, base - bh, bh, ACCENT);
         }
@@ -289,19 +302,35 @@ static void paint_spectrum(void *ctx) {
             last_x = x;
         }
     }
-    /* Where the pilots are. */
-    for (unsigned j = 0; j < NODE_SLOTS; j++) {
-        int k = (int)v->cfg.slot[j].mhz - SCAN_START_MHZ;
-        if (v->cfg.slot[j].mhz && k >= 0 && k < SCAN_POINTS) gfx_fill(x0 + k - 1, base - 4, 3, 4, pilot[j]);
+    /* Channel names along the bottom: Raceband R1-R8, in the pilot's colour
+     * where a pilot uses it, and pilots on other channels in a second row. */
+    char name[8];
+    for (unsigned c = 0; c < 8; c++) {
+        int mhz = band_mhz[0][c], k = mhz - SCAN_START_MHZ;
+        uint16_t colour = GREY;
+        for (unsigned j = 0; j < NODE_SLOTS; j++)
+            if (v->cfg.slot[j].mhz == mhz) colour = pilot[j];
+        snprintf(name, sizeof(name), "R%u", c + 1);
+        int w = gfx_text_width(name, 2), x = x0 + k - w / 2;
+        if (x < 0) x = 0;
+        if (x + w > DISPLAY_W) x = DISPLAY_W - w;
+        gfx_fill(x0 + k - 1, base, 3, 5, colour);
+        gfx_text(x, base + 7, name, colour, 2);
     }
-    const int ftop = 108;
-    for (unsigned r = 0; r < SCAN_ROWS && ftop + (int)r < DISPLAY_H; r++) {
-        const uint8_t *row = scanner_waterfall_row(r);
-        if (!row) {
-            gfx_hline(x0, ftop + r, SCAN_POINTS, CARD);
-            continue;
-        }
-        for (int k = 0; k < SCAN_POINTS; k++) gfx_fill(x0 + k, ftop + r, 1, 1, heat(row[k]));
+    int last_x = -100;
+    for (unsigned j = 0; j < NODE_SLOTS; j++) {
+        int mhz = v->cfg.slot[j].mhz, k = mhz - SCAN_START_MHZ;
+        bool raceband = false;
+        for (unsigned c = 0; c < 8; c++) raceband |= band_mhz[0][c] == mhz;
+        if (!mhz || raceband || k < 0 || k >= SCAN_POINTS) continue;
+        channel_name((uint16_t)mhz, name, sizeof(name));
+        int w = gfx_text_width(name, 1), x = x0 + k - w / 2;
+        if (x < 0) x = 0;
+        if (x + w > DISPLAY_W) x = DISPLAY_W - w;
+        if (x < last_x + 2) x = last_x + 2;
+        gfx_fill(x0 + k - 1, base, 3, 5, pilot[j]);
+        gfx_text(x, base + 25, name, pilot[j], 1);
+        last_x = x + w;
     }
 }
 

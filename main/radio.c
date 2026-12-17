@@ -40,6 +40,7 @@ extern void phy_set_rx_gain_cal_dc(unsigned, unsigned, void *, void *);
 extern void phy_adc_rate_cal_rxdc(void);
 extern void phy_set_rx_gain_table(unsigned, unsigned);
 extern void __real_phy_chip_set_chan_ana(unsigned);
+extern void force_rx_gain(unsigned manual, unsigned code, unsigned unused);
 extern unsigned char phy_param[];
 
 /* The RF test library calls this; we expose no test shell. */
@@ -83,6 +84,27 @@ static void measure_dc(unsigned mhz) {
     _lock_release(&phy_lock);
 }
 
+/* Fixed receive gain. Left to itself the PHY's automatic gain lifts weak
+ * channels and squeezes strong ones, so RSSI no longer tracks the signal
+ * (first board test: every channel read ~200). The highest code the PHY
+ * calibrated sits in bits 8-14 of the gain register. */
+static bool gain_manual = true;
+static unsigned gain_code = 45;
+
+static unsigned gain_max_code(void) {
+    unsigned maximum = (REG_READ(MANUAL_GAIN) >> 8) & 127u;
+    return maximum < 90u ? maximum : 0u; /* not calibrated yet */
+}
+
+static void gain_apply(void) {
+    unsigned maximum = gain_max_code();
+    unsigned code = gain_code > maximum ? maximum : gain_code;
+    force_rx_gain(gain_manual, code, 0);
+}
+
+/* Each tune runs the channel setup (it rebuilds the gain table from the DC
+ * tables in phy_param), then the receive path, then the gain, which both of
+ * the others reset. */
 static void receive_on(unsigned mhz) {
     phy_set_chanfreq(mhz, 0);
     phy_stop_tx_tone(1);
@@ -90,6 +112,7 @@ static void receive_on(unsigned mhz) {
     phy_pbus_xpd_tx_off();
     phy_pbus_xpd_rx_on(1);
     phy_set_rxclk_en(1);
+    gain_apply();
 }
 
 static bool dc_cache_alloc(void);
@@ -119,7 +142,7 @@ esp_err_t radio_init(void) {
 #define DC_A_LEN 272
 #define DC_B_OFF 912
 #define DC_B_LEN 56
-#define DC_SLOTS 24 /* 8 pilots + 10 scan steps, with room */
+#define DC_SLOTS 28 /* 8 pilots + 15 scan steps + recognition dwells */
 typedef struct {
     uint16_t mhz; /* 0: empty */
     uint32_t used;
@@ -154,7 +177,9 @@ static void dc_save(unsigned mhz) {
     memcpy(slot->b, phy_param + DC_B_OFF, DC_B_LEN);
 }
 
-/* Put back the cached DC tables for mhz and reload the gain table. */
+/* Put back the cached DC tables for mhz. The channel setup in receive_on
+ * builds the gain table from them, so nothing else is needed here (the old
+ * analog setup and table load here cost ~4 ms a hop). */
 static bool dc_restore(unsigned mhz) {
     dc_slot_t *slot = dc_find(mhz);
     if (!slot || mhz < 5000) return false;
@@ -162,8 +187,6 @@ static bool dc_restore(unsigned mhz) {
     _lock_acquire(&phy_lock);
     memcpy(phy_param + DC_A_OFF, slot->a, DC_A_LEN);
     memcpy(phy_param + DC_B_OFF, slot->b, DC_B_LEN);
-    __real_phy_chip_set_chan_ana(mhz);
-    phy_set_rx_gain_table(mhz, 0);
     _lock_release(&phy_lock);
     slot->used = ++dc_clock;
     return true;
@@ -181,9 +204,38 @@ void radio_dc_stats(uint32_t *measures, uint32_t *restores) {
     *restores = stat_restores;
 }
 
+static uint32_t tune_count, tune_us_sum, tune_us_max;
+
+void radio_tune_stats(uint32_t *count, uint32_t *avg_us, uint32_t *max_us) {
+    *count = tune_count;
+    *avg_us = tune_count ? tune_us_sum / tune_count : 0;
+    *max_us = tune_us_max;
+    tune_count = tune_us_sum = tune_us_max = 0;
+}
+
+void radio_set_gain(bool manual, unsigned code) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    gain_manual = manual;
+    gain_code = code > 127 ? 127 : code;
+    _lock_t phy_lock = phy_get_lock();
+    _lock_acquire(&phy_lock);
+    gain_apply();
+    _lock_release(&phy_lock);
+    xSemaphoreGive(lock);
+}
+
+void radio_get_gain(bool *manual, unsigned *code, unsigned *max_code) {
+    *manual = gain_manual;
+    unsigned maximum = gain_max_code();
+    *code = gain_code > maximum ? maximum : gain_code;
+    *max_code = maximum;
+}
+
 esp_err_t radio_tune(unsigned mhz, bool recal) {
     if (mhz < 2300 || mhz > 6000) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(lock, portMAX_DELAY);
+    int64_t t0 = esp_timer_get_time();
+    _lock_t phy_lock = phy_get_lock();
     if (recal || mhz != calibrated_mhz) {
         if (recal || !dc_restore(mhz)) {
             measure_dc(mhz);
@@ -194,8 +246,14 @@ esp_err_t radio_tune(unsigned mhz, bool recal) {
         }
         calibrated_mhz = mhz;
     }
+    _lock_acquire(&phy_lock);
     receive_on(mhz);
+    _lock_release(&phy_lock);
     tuned_mhz = mhz;
+    uint32_t took = (uint32_t)(esp_timer_get_time() - t0);
+    tune_count++;
+    tune_us_sum += took;
+    if (took > tune_us_max) tune_us_max = took;
     xSemaphoreGive(lock);
     return ESP_OK;
 }

@@ -337,9 +337,10 @@ static void hop_task(void *arg) {
         status.running = true;
         status.loop_us = (uint32_t)(esp_timer_get_time() - round_start);
         taskEXIT_CRITICAL(&mux);
-        /* Let lower tasks (screen, USB) run between rounds. */
+        /* Give the screen 2 ms a round. The USB tasks (console, LapRF, laps)
+         * sit above this one and run as soon as they have work. */
         if (!enabled) vTaskDelay(pdMS_TO_TICKS(50));
-        else vTaskDelay(1);
+        else vTaskDelay(pdMS_TO_TICKS(2));
     }
 }
 

@@ -46,15 +46,33 @@ app_mode_t app_radio_user(void) {
 }
 
 /* Who gets the radio, re-decided 10 times a second. */
+/* A timing host (FPVTrackside over LapRF, or RotorHazard) is talking. */
+static bool host_active(void) {
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000), rh = rh_last_command_ms();
+    return laprf_active() || (rh && now - rh < 3000);
+}
+
+/* BOOT double press on the race screen: start or stop a race, when no host
+ * runs the race (with one, the host starts and stops it). */
+static bool button_wants_double(void) {
+    return ui_screen() == SCREEN_RACE && mode == APP_MODE_NODE && !host_active();
+}
+
+static void button_double(void) {
+    if (!button_wants_double()) return;
+    node_status_t st;
+    node_get_status(&st);
+    if (st.racing) node_race_stop();
+    else node_race_start();
+}
+
 static void radio_owner_task(void *arg) {
     for (;;) {
         app_mode_t user = mode;
         if (user == APP_MODE_NODE && ui_screen() == SCREEN_SPECTRUM) {
             node_status_t st;
             node_get_status(&st);
-            uint32_t now = (uint32_t)(esp_timer_get_time() / 1000), rh = rh_last_command_ms();
-            bool host = laprf_active() || (rh && now - rh < 3000);
-            if (!st.racing && !host) user = APP_MODE_SCAN;
+            if (!st.racing && !host_active()) user = APP_MODE_SCAN;
         }
         radio_user = user;
         node_set_running(user == APP_MODE_NODE);
@@ -175,7 +193,7 @@ void app_main(void) {
     power_init();
     if ((e = display_init()) != ESP_OK) ESP_LOGE(TAG, "display: %s", esp_err_to_name(e));
     ESP_ERROR_CHECK(ui_start());
-    ESP_ERROR_CHECK(button_start(ui_next_screen));
+    ESP_ERROR_CHECK(button_start(ui_next_screen, button_double, button_wants_double));
     ESP_ERROR_CHECK(console_start());
 
     e = radio_init();
@@ -192,7 +210,7 @@ void app_main(void) {
     if ((e = scanner_start()) != ESP_OK) ESP_LOGE(TAG, "scanner: %s", esp_err_to_name(e));
     app_set_mode(APP_MODE_NODE);
     xTaskCreate(radio_owner_task, "radio_owner", 3072, NULL, 4, NULL);
-    xTaskCreate(lap_print_task, "laps", 3072, NULL, 3, NULL);
+    xTaskCreate(lap_print_task, "laps", 3072, NULL, 7, NULL);
     /* From here on the USB port speaks only when asked (RotorHazard expects
      * that of a node); LOG ON brings the log back. */
     esp_log_level_set("*", ESP_LOG_NONE);

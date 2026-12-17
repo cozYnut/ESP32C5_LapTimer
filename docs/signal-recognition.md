@@ -24,9 +24,19 @@ in two ways.
 |---|---|
 | DJI | repeats with a 2.0-3.0 ms frame (DJI uses 2.5 ms) |
 | Wi-Fi | 14-22 MHz wide, centred on a Wi-Fi channel (132-177), on less than 90% of the time. Under 5% is **idle** (beacons only), otherwise **in use** |
-| HDZero | flat, on more than 95% of the time, within 2 MHz of an HDZero channel (R1-R8, F2, F4), 22-31 MHz wide (14-22 MHz in narrow mode) |
-| Digital | flat, 12-31 MHz wide, none of the above |
-| Analog | peaked, up to 30 MHz wide, on all the time |
+| (not on all the time) | anything else on less than 90% of the time is not named |
+| Analog | on all the time, under 10 MHz wide (one short capture of FM video is a 1-6 MHz spike, mostly 1-2) |
+| HDZero | on all the time, 10-31 MHz wide, within 3 MHz of an HDZero channel (R1-R8, F2, F4) |
+| Digital | on all the time, 10-31 MHz wide, none of the above |
+
+An HDZero label names the nearest Raceband channel within 6 MHz first.
+
+Board test, 2026-12-17: an analog VTX and an HDZero VTX on R1-R8. Width
+separated them; the flatness of the top didn't (HDZero's spread was
+2.1-5.1 dB, analog's about the same), so flatness is no longer used. A name
+holds 4 s on the same frequency. Widths bridge a dip of up to 3 points (a
+step edge), and the sweep takes out each step's edge roll-off, which it
+learns from the noise floor.
 
 ## Feasibility test (to do on the board first)
 

@@ -1,6 +1,7 @@
 /* Text commands over the USB serial port, for bench testing. GPL-3.0.
  *   HELP              list commands
- *   INFO              firmware, frequency, rate, screen
+ *   INFO              firmware, mode, slots, gain, tune timing, free memory
+ *   GAIN <code>|AUTO  receive gain: fixed code (default 45) or the PHY's own
  *   FREQ <mhz>        tune the radio test (e.g. FREQ 5658)
  *   RATE <0-5>        80, 40, 20, 10, 8, 4 MS/s
  *   SAMPLES <n>       samples per capture (256..16380)
@@ -38,6 +39,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "app.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "node.h"
@@ -61,19 +64,34 @@ static void help(void) {
            "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
            "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF JSON PEAKS\n"
            "          MODE SCAN SWEEP SIGNALS DWELL <mhz> [ms] ATTEN <dB> POWERREF <1-8> <dBm> POWERFORGET\n"
+           "          GAIN <code>|AUTO\n"
            "Type commands in capitals.\n");
+}
+
+static const char *mode_name(app_mode_t m) {
+    return m == APP_MODE_TEST ? "TEST" : m == APP_MODE_SCAN ? "SCAN" : "NODE";
 }
 
 static void info(void) {
     node_cfg_t c;
     node_get_cfg(&c);
-    printf("mode %s  minlap %u ms  smooth %u\n", app_get_mode() == APP_MODE_TEST ? "TEST" : "NODE",
-           c.min_lap_ms, c.smoothing);
+    printf("ESP32C5_LapTimer %s  mode %s  radio used by %s  screen %s\n", esp_app_get_description()->version, mode_name(app_get_mode()),
+           mode_name(app_radio_user()), ui_screen_name(ui_screen()));
+    printf("minlap %u ms  smooth %u\n", c.min_lap_ms, c.smoothing);
     for (unsigned j = 0; j < NODE_SLOTS; j++)
         printf("slot %u  %u MHz  enter %u  exit %u\n", j + 1, c.slot[j].mhz, c.slot[j].enter, c.slot[j].exit);
-    printf("ESP32C5_LapTimer m3  test freq %u MHz  rate %lu Hz  samples %u  screen %s\n", app_radio_test.mhz,
-           (unsigned long)radio_rate_hz(app_radio_test.rate), app_radio_test.samples,
-           ui_screen_name(ui_screen()));
+    printf("test freq %u MHz  rate %lu Hz  samples %u\n", app_radio_test.mhz,
+           (unsigned long)radio_rate_hz(app_radio_test.rate), app_radio_test.samples);
+    bool manual;
+    unsigned code, max_code;
+    radio_get_gain(&manual, &code, &max_code);
+    uint32_t tunes, avg_us, max_us;
+    radio_tune_stats(&tunes, &avg_us, &max_us);
+    printf("gain %s %u (max %u)  tunes %lu avg %lu us worst %lu us\n", manual ? "manual" : "auto", code, max_code,
+           (unsigned long)tunes, (unsigned long)avg_us, (unsigned long)max_us);
+    printf("heap free %u  largest block %u  lowest ever %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
 }
 
 /* One line of JSON for web/setup.html. */
@@ -221,6 +239,10 @@ static void handle(char *line) {
         else if (!strcmp(arg, "STOP")) node_race_stop();
         else return (void)printf("ERR START or STOP\n");
         printf("OK\n");
+    } else if (!strcmp(cmd, "GAIN") && arg) {
+        if (!strcmp(arg, "AUTO")) radio_set_gain(false, 45);
+        else radio_set_gain(true, (unsigned)strtoul(arg, NULL, 10));
+        printf("OK\n");
     } else if (!strcmp(cmd, "FORGETDC")) {
         radio_forget_dc();
         printf("OK\n");
@@ -342,5 +364,5 @@ esp_err_t console_start(void) {
     if (!out_lock) return ESP_ERR_NO_MEM;
     rh_init(host_write);
     laprf_init(host_write);
-    return xTaskCreate(console_task, "console", 4096, NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(console_task, "console", 4096, NULL, 7, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

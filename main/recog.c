@@ -15,7 +15,7 @@
 /* Captures for the dwell: 512 samples at 20 MS/s (26 us, +-10 MHz). */
 #define DWELL_N 512
 #define DWELL_RATE RADIO_RATE_20M
-#define DWELL_MAX 3000
+#define DWELL_MAX 2000
 /* On/off timeline resolution for the period search. */
 #define BIN_US 250
 
@@ -48,8 +48,19 @@ unsigned recog_find_blocks(const float *sweep, recog_block_t *out, unsigned max)
             if (sweep[i] > peak) peak = sweep[i], pk = i;
         /* Width at -10 dB from the top, and how flat that top is. */
         int lo = pk, hi = pk;
-        while (lo > a && sweep[lo - 1] >= peak - 10) lo--;
-        while (hi < b && sweep[hi + 1] >= peak - 10) hi++;
+        /* A dip of one or two points (a step edge) doesn't end it. */
+        for (;;) {
+            if (lo > a && sweep[lo - 1] >= peak - 10) lo--;
+            else if (lo > a + 1 && sweep[lo - 2] >= peak - 10) lo -= 2;
+            else if (lo > a + 2 && sweep[lo - 3] >= peak - 10) lo -= 3;
+            else break;
+        }
+        for (;;) {
+            if (hi < b && sweep[hi + 1] >= peak - 10) hi++;
+            else if (hi < b - 1 && sweep[hi + 2] >= peak - 10) hi += 2;
+            else if (hi < b - 2 && sweep[hi + 3] >= peak - 10) hi += 3;
+            else break;
+        }
         double sum = 0;
         for (int i = lo; i <= hi; i++) sum += sweep[i];
         float mean = (float)(sum / (hi - lo + 1));
@@ -77,11 +88,12 @@ unsigned recog_find_blocks(const float *sweep, recog_block_t *out, unsigned max)
 
 bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) {
     memset(d, 0, sizeof(*d));
-    int64_t *t = malloc(DWELL_MAX * sizeof(int64_t));
-    float *p = malloc(DWELL_MAX * sizeof(float));
-    float *sorted = malloc(DWELL_MAX * sizeof(float));
+    /* 12 KB in two pieces (the first board test had a 15 KB largest block
+     * with the scanner running): times in us, powers in 0.1 dB. */
+    uint32_t *t = malloc(DWELL_MAX * sizeof(uint32_t));
+    int16_t *p = malloc(DWELL_MAX * sizeof(int16_t));
     bool ok = false;
-    if (!t || !p || !sorted || radio_tune(mhz, false) != ESP_OK) goto done;
+    if (!t || !p || radio_tune(mhz, false) != ESP_OK) goto done;
 
     int64_t start = esp_timer_get_time(), end = start + (int64_t)ms * 1000;
     unsigned n = 0;
@@ -89,8 +101,9 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
         const uint32_t *words;
         int64_t now = esp_timer_get_time();
         if (radio_capture(DWELL_N, DWELL_RATE, &words, NULL) != ESP_OK) continue;
-        t[n] = now - start;
-        p[n] = dsp_power_dbfs(words, DWELL_N);
+        t[n] = (uint32_t)(now - start);
+        float db = dsp_power_dbfs(words, DWELL_N);
+        p[n] = (int16_t)(db < -300.0f ? -3000 : (int)lroundf(db * 10.0f));
         n++;
     }
     if (n < 20) goto done;
@@ -101,11 +114,17 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
     /* "On" means 6 dB over the receiver's own noise: quiet_dbfs, measured
      * the same way on an empty frequency. Without it, the quietest tenth of
      * the dwell stands in (which can't tell always-on from always-off). */
-    memcpy(sorted, p, n * sizeof(float));
-    qsort(sorted, n, sizeof(float), cmp_float);
-    float floor_db = sorted[n / 10];
+    /* The quietest tenth, from a histogram in 0.5 dB steps (-150..0 dBFS). */
+    uint16_t hist[300] = {0};
+    for (unsigned i = 0; i < n; i++) {
+        int b = (p[i] + 1500) / 5;
+        hist[b < 0 ? 0 : b > 299 ? 299 : b]++;
+    }
+    unsigned below = 0, b = 0;
+    while (b < 299 && below + hist[b] <= n / 10) below += hist[b++];
+    float floor_db = b * 0.5f - 150.0f;
     d->noise_dbfs = floor_db;
-    float on = (isnan(quiet_dbfs) ? floor_db : quiet_dbfs) + 6.0f;
+    int16_t on = (int16_t)lroundf(((isnan(quiet_dbfs) ? floor_db : quiet_dbfs) + 6.0f) * 10.0f);
 
     unsigned on_count = 0;
     bool prev = false;
@@ -155,7 +174,6 @@ bool recog_dwell(unsigned mhz, unsigned ms, float quiet_dbfs, recog_dwell_t *d) 
 done:
     free(t);
     free(p);
-    free(sorted);
     return ok;
 }
 
@@ -201,19 +219,20 @@ static const uint16_t hdzero[] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917
 
 signal_kind_t recog_classify(const recog_block_t *b, const recog_dwell_t *d) {
     unsigned width = b->hi_mhz - b->lo_mhz + 1;
-    bool flat = b->top_spread_db < 3.0f;
     bool has_dwell = d && d->samples;
     /* DJI: comes and goes in a 2.5 ms frame. */
     if (has_dwell && d->frame_ms >= 2.0f && d->frame_ms <= 3.0f && width >= 8) return SIG_DJI;
     /* Wi-Fi: ~18-20 MHz on a Wi-Fi channel, sent in bursts. */
     if (width >= 14 && width <= 22 && wifi_channel(b->centre_mhz) && has_dwell && d->duty < 0.9f)
         return d->duty < 0.05f ? SIG_WIFI_IDLE : SIG_WIFI_BUSY;
-    if (flat && has_dwell && d->duty > 0.95f && near_any(b->centre_mhz, hdzero, sizeof(hdzero) / 2, 2) &&
-        ((width >= 22 && width <= 31) || (width >= 14 && width <= 22)))
-        return SIG_HDZERO;
-    if (flat && width >= 12 && width <= 31) return SIG_DIGITAL;
-    /* Analog FM video: a peaked shape, mostly a carrier with sidebands. */
-    if (!flat && width <= 30 && (!has_dwell || d->duty > 0.9f)) return SIG_ANALOG;
+    if (has_dwell && d->duty <= 0.9f) return SIG_UNKNOWN;
+    /* Always on: width tells video kinds apart (board test, 2026-12-17:
+     * analog FM in one short capture 1-6 MHz, mostly 1-2; HDZero 10-25,
+     * mostly 23-25). The top's flatness didn't: HDZero's spread was
+     * 2.1-5.1 dB, the same as analog's. */
+    if (width < 10) return SIG_ANALOG;
+    if (width >= 10 && width <= 31 && near_any(b->centre_mhz, hdzero, sizeof(hdzero) / 2, 3)) return SIG_HDZERO;
+    if (width <= 31) return SIG_DIGITAL;
     return SIG_UNKNOWN;
 }
 
@@ -223,8 +242,19 @@ const char *recog_name(signal_kind_t k) {
 }
 
 /* Band-channel name if mhz is within 3 MHz of one, else "". */
-static void nearest_channel(unsigned mhz, char *out, unsigned n) {
+static void nearest_channel(unsigned mhz, char *out, unsigned n, bool raceband_first) {
     static const char bands[] = "RABEF";
+    /* HDZero sits on Raceband (and F2, F4): a block cut short at a step edge
+     * can centre a few MHz off, so for HDZero take the nearest R channel
+     * within 6 MHz before any other band. */
+    if (raceband_first) {
+        static const uint16_t r[8] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917};
+        for (unsigned c = 0; c < 8; c++)
+            if ((unsigned)abs((int)mhz - (int)r[c]) <= 6) {
+                snprintf(out, n, "R%u", c + 1);
+                return;
+            }
+    }
     static const uint16_t f[5][8] = {
         {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917}, {5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725},
         {5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866}, {5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945},
@@ -248,7 +278,7 @@ void recog_label(const recog_result_t *r, char *out, unsigned n) {
         break;
     case SIG_ANALOG:
     case SIG_HDZERO:
-        nearest_channel(r->block.centre_mhz, ch, sizeof(ch));
+        nearest_channel(r->block.centre_mhz, ch, sizeof(ch), r->kind == SIG_HDZERO);
         snprintf(out, n, "%s%s%s", recog_name(r->kind), ch[0] ? " " : "", ch);
         break;
     default: snprintf(out, n, "%s", recog_name(r->kind)); break;

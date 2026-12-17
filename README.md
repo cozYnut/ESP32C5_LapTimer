@@ -15,7 +15,7 @@ Status: early development. Nothing here is tested on real hardware yet.
   - **LapRF mode**: the board answers as an ImmersionRC LapRF 8-way, with no
     other software on the laptop.
 - A screen that only displays: race (pilot cards), signal, spectrum, channels,
-  settings and power meter. The BOOT button flips to the next screen.
+  settings and power meter. The BOOT button flips to the next screen; on the race screen a double press starts or stops a race.
 - All setup from a browser page over USB, or from FPVTrackside.
 - A spectrum view that names analog, DJI, HDZero and Wi-Fi signals.
 
