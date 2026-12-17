@@ -219,7 +219,11 @@ signal_kind_t recog_classify(const recog_block_t *b, const recog_dwell_t *d) {
         ((width >= 22 && width <= 31) || (width >= 14 && width <= 22)))
         return SIG_HDZERO;
     if (flat && width >= 12 && width <= 31) return SIG_DIGITAL;
-    /* Analog FM video: a peaked shape, mostly a carrier with sidebands. */
+    /* Analog FM video: a peaked shape, mostly a carrier with sidebands. In
+     * one short capture it is often a single narrow spike that looks flat
+     * (board test, R1-R8: 70 of 71 unnamed analog readings were 1-3 MHz
+     * wide with spread <= 3.2 dB), so narrow and always on is analog too. */
+    if (width < 12 && (!has_dwell || d->duty > 0.9f)) return SIG_ANALOG;
     if (!flat && width <= 30 && (!has_dwell || d->duty > 0.9f)) return SIG_ANALOG;
     return SIG_UNKNOWN;
 }

@@ -26,7 +26,7 @@ in two ways.
 | Wi-Fi | 14-22 MHz wide, centred on a Wi-Fi channel (132-177), on less than 90% of the time. Under 5% is **idle** (beacons only), otherwise **in use** |
 | HDZero | flat, on more than 95% of the time, within 2 MHz of an HDZero channel (R1-R8, F2, F4), 22-31 MHz wide (14-22 MHz in narrow mode) |
 | Digital | flat, 12-31 MHz wide, none of the above |
-| Analog | peaked, up to 30 MHz wide, on all the time |
+| Analog | peaked, up to 30 MHz wide, on all the time; or any narrow (< 12 MHz) signal that is on all the time (board test: one short capture of FM video is often a single 1-3 MHz spike). A name holds 4 s on the same frequency |
 
 ## Feasibility test (to do on the board first)
 

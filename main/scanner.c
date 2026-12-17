@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dsp.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
@@ -60,6 +61,33 @@ static void print_dwell(unsigned mhz, const recog_dwell_t *d) {
            d->bursts, (double)d->frame_ms, (double)d->frame_score);
 }
 
+/* A name, once given, holds for HOLD_MS on the same frequency (+-3 MHz),
+ * so one unclear reading doesn't blank the label. */
+#define HOLD_SLOTS 8
+#define HOLD_MS 4000
+static struct {
+    uint16_t mhz;
+    uint8_t kind;
+    int64_t until_us;
+} held[HOLD_SLOTS];
+
+static signal_kind_t hold_kind(unsigned mhz, signal_kind_t kind) {
+    int64_t now = esp_timer_get_time();
+    int found = -1, oldest = 0;
+    for (int i = 0; i < HOLD_SLOTS; i++) {
+        if (held[i].mhz && abs((int)held[i].mhz - (int)mhz) <= 3 && held[i].until_us > now) found = i;
+        if (held[i].until_us < held[oldest].until_us) oldest = i;
+    }
+    if (kind != SIG_UNKNOWN) {
+        int i = found >= 0 ? found : oldest;
+        held[i].mhz = (uint16_t)mhz;
+        held[i].kind = (uint8_t)kind;
+        held[i].until_us = now + HOLD_MS * 1000LL;
+        return kind;
+    }
+    return found >= 0 ? (signal_kind_t)held[found].kind : kind;
+}
+
 static void recognise(void) {
     recog_block_t blocks[RECOG_SIGNALS];
     recog_result_t found[RECOG_SIGNALS];
@@ -68,7 +96,7 @@ static void recognise(void) {
     for (unsigned i = 0; i < n && want_running; i++) {
         found[i].block = blocks[i];
         if (!recog_dwell(blocks[i].centre_mhz, RECOG_DWELL_MS, quiet, &found[i].dwell)) memset(&found[i].dwell, 0, sizeof(found[i].dwell));
-        found[i].kind = recog_classify(&blocks[i], &found[i].dwell);
+        found[i].kind = hold_kind(blocks[i].centre_mhz, recog_classify(&blocks[i], &found[i].dwell));
         vTaskDelay(1);
     }
     if (!want_running) return;
