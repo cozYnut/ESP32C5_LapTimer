@@ -1,0 +1,123 @@
+#include <stdlib.h>
+/* Signal measurements on raw radio samples. GPL-3.0. */
+#include "dsp.h"
+
+#include <math.h>
+#include <string.h>
+#include "radio.h"
+
+#define FULL_SCALE_POWER (512.0f * 512.0f)
+
+float dsp_power_dbfs(const uint32_t *words, unsigned n) {
+    if (!n) return -200.0f;
+    int64_t si = 0, sq = 0;
+    for (unsigned j = 0; j < n; j++) {
+        si += radio_word_i(words[j]);
+        sq += radio_word_q(words[j]);
+    }
+    float mi = (float)si / n, mq = (float)sq / n;
+    double acc = 0;
+    for (unsigned j = 0; j < n; j++) {
+        float i = radio_word_i(words[j]) - mi, q = radio_word_q(words[j]) - mq;
+        acc += i * i + q * q;
+    }
+    double p = acc / n / FULL_SCALE_POWER;
+    return p > 1e-20 ? 10.0f * log10f((float)p) : -200.0f;
+}
+
+/* In-place radix-2 complex FFT on interleaved re/im floats. */
+static void fft(float *x, unsigned n) {
+    for (unsigned i = 1, j = 0; i < n; i++) {
+        unsigned bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j |= bit;
+        if (i < j) {
+            float tr = x[2 * i], ti = x[2 * i + 1];
+            x[2 * i] = x[2 * j];
+            x[2 * i + 1] = x[2 * j + 1];
+            x[2 * j] = tr;
+            x[2 * j + 1] = ti;
+        }
+    }
+    for (unsigned len = 2; len <= n; len <<= 1) {
+        float ang = -2.0f * (float)M_PI / len;
+        float wr = cosf(ang), wi = sinf(ang);
+        for (unsigned s = 0; s < n; s += len) {
+            float cr = 1.0f, ci = 0.0f;
+            for (unsigned k = 0; k < len / 2; k++) {
+                unsigned a = s + k, b = a + len / 2;
+                float br = x[2 * b] * cr - x[2 * b + 1] * ci;
+                float bi = x[2 * b] * ci + x[2 * b + 1] * cr;
+                x[2 * b] = x[2 * a] - br;
+                x[2 * b + 1] = x[2 * a + 1] - bi;
+                x[2 * a] += br;
+                x[2 * a + 1] += bi;
+                float t = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = t;
+            }
+        }
+    }
+}
+
+/* On the heap, not in .bss: static RAM must stay below the radio's dump
+ * bank at 0x40820000 and there is little room left under it. */
+static float *frame_buf; /* 2 * DSP_FFT_MAX */
+static float *window;    /* DSP_FFT_MAX */
+static unsigned window_n;
+
+unsigned dsp_spectrum(const uint32_t *words, unsigned n, unsigned nfft, float *out) {
+    if (nfft < 8 || nfft > DSP_FFT_MAX || (nfft & (nfft - 1)) || n < nfft) return 0;
+    if (!frame_buf) {
+        frame_buf = malloc(2 * DSP_FFT_MAX * sizeof(float));
+        window = malloc(DSP_FFT_MAX * sizeof(float));
+        if (!frame_buf || !window) {
+            free(frame_buf);
+            free(window);
+            frame_buf = window = NULL;
+            return 0;
+        }
+    }
+    if (window_n != nfft) {
+        for (unsigned j = 0; j < nfft; j++) window[j] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * j / nfft);
+        window_n = nfft;
+    }
+    float wsum = 0;
+    for (unsigned j = 0; j < nfft; j++) wsum += window[j] * window[j];
+    memset(out, 0, nfft * sizeof(float));
+    unsigned frames = n / nfft;
+    for (unsigned f = 0; f < frames; f++) {
+        const uint32_t *w = words + f * nfft;
+        for (unsigned j = 0; j < nfft; j++) {
+            frame_buf[2 * j] = radio_word_i(w[j]) * window[j];
+            frame_buf[2 * j + 1] = radio_word_q(w[j]) * window[j];
+        }
+        fft(frame_buf, nfft);
+        for (unsigned k = 0; k < nfft; k++) {
+            unsigned dst = (k + nfft / 2) % nfft; /* put DC in the middle */
+            out[dst] += frame_buf[2 * k] * frame_buf[2 * k] + frame_buf[2 * k + 1] * frame_buf[2 * k + 1];
+        }
+    }
+    /* Scale so a bin's value is that bin's share of the sample power. */
+    float scale = 1.0f / (frames * wsum * nfft * FULL_SCALE_POWER);
+    for (unsigned k = 0; k < nfft; k++) {
+        float p = out[k] * scale;
+        out[k] = p > 1e-20f ? 10.0f * log10f(p) : -200.0f;
+    }
+    return frames;
+}
+
+float dsp_band_dbfs(const float *spectrum, unsigned nfft, uint32_t rate_hz, int32_t offset_hz,
+                    uint32_t half_width_hz) {
+    float bin_hz = (float)rate_hz / nfft;
+    int lo = (int)lroundf((offset_hz - (int32_t)half_width_hz) / bin_hz) + (int)nfft / 2;
+    int hi = (int)lroundf((offset_hz + (int32_t)half_width_hz) / bin_hz) + (int)nfft / 2;
+    if (lo < 0) lo = 0;
+    if (hi > (int)nfft - 1) hi = nfft - 1;
+    double acc = 0;
+    for (int k = lo; k <= hi; k++) {
+        if (k == (int)nfft / 2) continue;
+        acc += powf(10.0f, spectrum[k] / 10.0f);
+    }
+    return acc > 1e-20 ? 10.0f * log10f((float)acc) : -200.0f;
+}
