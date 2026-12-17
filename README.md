@@ -58,6 +58,17 @@ serial ports.)
 
 ![setup page](docs/setup-page-preview.png)
 
+## Spectrum and power meter
+
+- **Spectrum:** while the spectrum screen is showing and nothing is being timed
+  (no race running, no RotorHazard or LapRF connection), the timer sweeps
+  5645-5945 MHz instead of following the pilots. It shows the sweep with a
+  waterfall below it and marks where the pilots' channels are. Flip to another
+  screen and timing carries on.
+- **Power meter:** connect the VTX by cable through an attenuator (never
+  directly). Set the attenuator and calibrate once from the setup page. The
+  power screens then show mW and dBm for each pilot's channel.
+
 ## Using it with FPVTrackside (RotorHazard node mode)
 
 1. Install a RotorHazard server on the laptop and add the timer's USB serial

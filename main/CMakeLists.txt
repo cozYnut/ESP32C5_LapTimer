@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "radio.c" "dsp.c" "display.c" "font.c" "ui.c" "button.c" "console.c" "node.c" "rh.c" "laprf.c"
+    SRCS "main.c" "radio.c" "dsp.c" "display.c" "font.c" "ui.c" "button.c" "console.c" "node.c" "rh.c" "laprf.c" "scanner.c" "power.c"
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_phy esp_hw_support esp_timer nvs_flash esp_lcd esp_app_format
              esp_driver_gpio esp_driver_spi esp_driver_usb_serial_jtag esp_driver_uart)

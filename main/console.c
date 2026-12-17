@@ -19,6 +19,10 @@
  *   LAPS ON|OFF       print each lap as it happens (off at boot)
  *   LOG ON|OFF        system log messages (off at boot)
  *   JSON              settings and live levels on one line, for the setup page
+ *   SWEEP             the last band sweep, dBFS per MHz from 5645 MHz
+ *   ATTEN <dB>        attenuator between VTX and timer (power meter)
+ *   POWERREF <1-8> <dBm>   calibrate: a known power is on that slot's channel
+ *   POWERFORGET       drop the power calibration
  *
  * The same USB port also carries the RotorHazard node protocol (rh.c), so
  * the timer stays silent unless asked, and LapRF packets (laprf.c), which
@@ -35,7 +39,9 @@
 #include "esp_timer.h"
 #include "node.h"
 #include "laprf.h"
+#include "power.h"
 #include "rh.h"
+#include "scanner.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "freertos/FreeRTOS.h"
@@ -51,6 +57,7 @@ static void help(void) {
     printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n"
            "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
            "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF JSON PEAKS\n"
+           "          MODE SCAN SWEEP ATTEN <dB> POWERREF <1-8> <dBm> POWERFORGET\n"
            "Type commands in capitals.\n");
 }
 
@@ -72,16 +79,20 @@ static void json(void) {
     node_status_t st;
     node_get_cfg(&c);
     node_get_status(&st);
+    power_cfg_t pc;
+    power_get(&pc);
     printf("{\"mode\":\"%s\",\"link\":\"%s\",\"minlap\":%u,\"smooth\":%u,\"running\":%d,\"racing\":%d,"
-           "\"round_us\":%lu,\"slots\":[",
+           "\"round_us\":%lu,\"radio\":\"%s\",\"power_cal\":%d,\"atten\":%.1f,\"slots\":[",
            app_get_mode() == APP_MODE_TEST ? "TEST" : "NODE", laprf_active() ? "LAPRF" : "USB", c.min_lap_ms,
-           c.smoothing, st.running, st.racing, (unsigned long)st.loop_us);
+           c.smoothing, st.running, st.racing, (unsigned long)st.loop_us,
+           app_radio_user() == APP_MODE_SCAN ? "SCAN" : app_radio_user() == APP_MODE_TEST ? "TEST" : "NODE", pc.calibrated,
+           (double)pc.atten_db);
     for (unsigned j = 0; j < NODE_SLOTS; j++) {
         const node_slot_status_t *s = &st.slot[j];
         printf("%s{\"mhz\":%u,\"enter\":%u,\"exit\":%u,\"rssi\":%u,\"peak\":%u,\"nadir\":%u,\"cross\":%d,"
-               "\"laps\":%u,\"last_ms\":%lu}",
+               "\"laps\":%u,\"last_ms\":%lu,\"dbm\":%.1f}",
                j ? "," : "", c.slot[j].mhz, c.slot[j].enter, c.slot[j].exit, s->rssi, s->peak, s->nadir, s->crossing,
-               s->laps, (unsigned long)s->last_lap_ms);
+               s->laps, (unsigned long)s->last_lap_ms, (double)power_dbm(s->rssi));
     }
     printf("]}\n");
 }
@@ -164,7 +175,8 @@ static void handle(char *line) {
     } else if (!strcmp(cmd, "MODE") && arg) {
         if (!strcmp(arg, "TEST")) app_set_mode(APP_MODE_TEST);
         else if (!strcmp(arg, "NODE")) app_set_mode(APP_MODE_NODE);
-        else return (void)printf("ERR TEST or NODE\n");
+        else if (!strcmp(arg, "SCAN")) app_set_mode(APP_MODE_SCAN);
+        else return (void)printf("ERR TEST, NODE or SCAN\n");
         printf("OK\n");
     } else if (!strcmp(cmd, "SLOT") && arg) {
         int j = slot_arg(arg);
@@ -209,6 +221,25 @@ static void handle(char *line) {
     } else if (!strcmp(cmd, "FORGETDC")) {
         radio_forget_dc();
         printf("OK\n");
+    } else if (!strcmp(cmd, "SWEEP")) {
+        static float sw[SCAN_POINTS];
+        uint32_t n;
+        if (!scanner_get_sweep(sw, &n)) return (void)printf("ERR no sweep yet (MODE SCAN)\n");
+        printf("SWEEP %u %lu", SCAN_START_MHZ, (unsigned long)n);
+        for (unsigned k = 0; k < SCAN_POINTS; k++) printf(" %.1f", (double)sw[k]);
+        printf("\n");
+    } else if (!strcmp(cmd, "ATTEN") && arg) {
+        esp_err_t e = power_set_atten(strtof(arg, NULL));
+        printf(e == ESP_OK ? "OK\n" : "ERR %s\n", esp_err_to_name(e));
+    } else if (!strcmp(cmd, "POWERREF") && arg) {
+        int j = slot_arg(arg);
+        char *v = strtok(NULL, " \t");
+        if (j < 0 || !v) return (void)printf("ERR POWERREF <1-8> <dBm>\n");
+        esp_err_t e = power_reference(j, strtof(v, NULL));
+        printf(e == ESP_OK ? "OK\n" : "ERR %s (signal too weak or too strong?)\n", esp_err_to_name(e));
+    } else if (!strcmp(cmd, "POWERFORGET")) {
+        esp_err_t e = power_forget();
+        printf(e == ESP_OK ? "OK\n" : "ERR %s\n", esp_err_to_name(e));
     } else if (!strcmp(cmd, "JSON")) {
         json();
     } else if (!strcmp(cmd, "PEAKS")) {

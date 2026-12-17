@@ -15,6 +15,10 @@
 #include "node.h"
 #include "nvs_flash.h"
 #include "radio.h"
+#include "rh.h"
+#include "scanner.h"
+#include "power.h"
+#include "esp_timer.h"
 #include "ui.h"
 
 static const char *TAG = "main";
@@ -31,9 +35,32 @@ app_mode_t app_get_mode(void) {
     return mode;
 }
 
+static volatile app_mode_t radio_user = APP_MODE_NODE;
+
 void app_set_mode(app_mode_t m) {
     mode = m;
-    node_set_running(m == APP_MODE_NODE);
+}
+
+app_mode_t app_radio_user(void) {
+    return radio_user;
+}
+
+/* Who gets the radio, re-decided 10 times a second. */
+static void radio_owner_task(void *arg) {
+    for (;;) {
+        app_mode_t user = mode;
+        if (user == APP_MODE_NODE && ui_screen() == SCREEN_SPECTRUM) {
+            node_status_t st;
+            node_get_status(&st);
+            uint32_t now = (uint32_t)(esp_timer_get_time() / 1000), rh = rh_last_command_ms();
+            bool host = laprf_active() || (rh && now - rh < 3000);
+            if (!st.racing && !host) user = APP_MODE_SCAN;
+        }
+        radio_user = user;
+        node_set_running(user == APP_MODE_NODE);
+        scanner_set_running(user == APP_MODE_SCAN);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
 }
 
 #define TEST_FFT 256
@@ -62,7 +89,7 @@ static void publish(void) {
 static void radio_test_task(void *arg) {
     unsigned tuned = 0;
     for (;;) {
-        if (mode != APP_MODE_TEST) {
+        if (radio_user != APP_MODE_TEST) {
             tuned = 0; /* the lap timer moves the radio */
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
@@ -145,6 +172,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(e);
 
+    power_init();
     if ((e = display_init()) != ESP_OK) ESP_LOGE(TAG, "display: %s", esp_err_to_name(e));
     ESP_ERROR_CHECK(ui_start());
     ESP_ERROR_CHECK(button_start(ui_next_screen));
@@ -161,7 +189,9 @@ void app_main(void) {
     /* Above the UI: the radio's timing matters most. */
     xTaskCreate(radio_test_task, "radio_test", 6144, NULL, 5, NULL);
     if ((e = node_start()) != ESP_OK) ESP_LOGE(TAG, "node: %s", esp_err_to_name(e));
+    if ((e = scanner_start()) != ESP_OK) ESP_LOGE(TAG, "scanner: %s", esp_err_to_name(e));
     app_set_mode(APP_MODE_NODE);
+    xTaskCreate(radio_owner_task, "radio_owner", 3072, NULL, 4, NULL);
     xTaskCreate(lap_print_task, "laps", 3072, NULL, 3, NULL);
     /* From here on the USB port speaks only when asked (RotorHazard expects
      * that of a node); LOG ON brings the log back. */

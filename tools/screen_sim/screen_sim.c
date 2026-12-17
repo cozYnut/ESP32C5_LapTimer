@@ -21,6 +21,16 @@ esp_err_t display_init(void){return 0;}
 #include "app.h"
 #include "rh.h"
 app_mode_t app_get_mode(void){return APP_MODE_NODE;}
+app_mode_t app_radio_user(void){return APP_MODE_SCAN;}
+#include "scanner.h"
+#include "power.h"
+#include <math.h>
+static float sim_sweep[SCAN_POINTS]; static uint8_t sim_fall[SCAN_ROWS][SCAN_POINTS];
+bool scanner_get_sweep(float*o,uint32_t*n){memcpy(o,sim_sweep,sizeof sim_sweep);if(n)*n=5;return true;}
+const uint8_t*scanner_waterfall_row(unsigned k){return k<SCAN_ROWS?sim_fall[k]:NULL;}
+static power_cfg_t sim_pc={true,-20.0f,40.0f};
+void power_get(power_cfg_t*c){*c=sim_pc;}
+float power_dbm(unsigned r){return r/NODE_RSSI_PER_DB+NODE_RSSI_FLOOR_DBFS+sim_pc.offset_db+sim_pc.atten_db;}
 uint32_t rh_last_command_ms(void){return 0;}
 bool laprf_active(void){return false;}
 void node_get_status(node_status_t*s){}
@@ -36,6 +46,11 @@ int main(void){
   v.cfg.slot[5].mhz=0; v.cfg.min_lap_ms=5000; v.cfg.smoothing=60; v.st.running=true; v.st.racing=true; v.st.race_start_us=0; v.st.loop_us=1400; v.st.slot[2].crossing=true;
   trace=calloc(8,TRACE_W); for(int k=0;k<TRACE_W;k++){float t=k/40.0f;int val=60+(int)(110*expf(-powf(fmodf(t,2.2f)-1.1f,2)*20));trace[2*TRACE_W+k]=val;}
   v.follow=2; v.now_ms=102600;
+  /* A sweep: noise, an analog carrier on R1, a wide flat digital block, Wi-Fi at 5765. */
+  for(int k=0;k<SCAN_POINTS;k++){float m=SCAN_START_MHZ+k, d=-88+3*sinf(k*1.7f);
+    d=fmaxf(d,-35-0.9f*fabsf(m-5658)*fabsf(m-5658)/4); if(m>5728&&m<5748)d=fmaxf(d,-52); if(fabsf(m-5765)<9)d=fmaxf(d,-60);
+    sim_sweep[k]=d; for(int r=0;r<SCAN_ROWS;r++){float e=d+((r*7+k)%5)-2; if(fabsf(m-5765)<9&&(r%3))e=-88; sim_fall[r][k]=scanner_level(e);} }
+  sim_pc.offset_db=19.3f; sweep_copy=malloc(SCAN_POINTS*sizeof(float));
   const char*n[]={"race","s1","s2","p1","c1","t2","m1","m2"};
   for(int s=0;s<8;s++){display_frame(BG,painters[s],&v);char f[32];sprintf(f,"%s.ppm",n[s]);save(f);}
 }
