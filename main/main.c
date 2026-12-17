@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/uart_ll.h"
+#include "node.h"
 #include "nvs_flash.h"
 #include "radio.h"
 #include "ui.h"
@@ -22,6 +23,17 @@ app_radio_test_t app_radio_test = {
     .rate = RADIO_RATE_20M,
     .samples = 4096,
 };
+
+static volatile app_mode_t mode = APP_MODE_NODE;
+
+app_mode_t app_get_mode(void) {
+    return mode;
+}
+
+void app_set_mode(app_mode_t m) {
+    mode = m;
+    node_set_running(m == APP_MODE_NODE);
+}
 
 #define TEST_FFT 256
 static float spectrum[TEST_FFT];
@@ -49,6 +61,11 @@ static void publish(void) {
 static void radio_test_task(void *arg) {
     unsigned tuned = 0;
     for (;;) {
+        if (mode != APP_MODE_TEST) {
+            tuned = 0; /* the lap timer moves the radio */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         unsigned mhz = app_radio_test.mhz;
         if (mhz != tuned || app_radio_test.recal) {
             esp_err_t e = radio_tune(mhz, app_radio_test.recal);
@@ -99,6 +116,15 @@ static void radio_test_task(void *arg) {
     }
 }
 
+/* Until FPVTrackside is connected (milestones 4 and 6), laps go to the console. */
+static void lap_print_task(void *arg) {
+    node_lap_t lap;
+    for (;;)
+        if (node_next_lap(&lap, 1000))
+            printf("LAP slot %u lap %u time %lld ms peak %u\n", lap.slot + 1, lap.lap,
+                   (long long)(lap.time_us / 1000), lap.peak);
+}
+
 void app_main(void) {
     /* C5 rev 1.0: make sure UART0's clocks are on, so a USB reset can't leave
      * the ROM stuck with USB dead (seen when UART0 isn't the console). */
@@ -127,5 +153,8 @@ void app_main(void) {
     }
     /* Above the UI: the radio's timing matters most. */
     xTaskCreate(radio_test_task, "radio_test", 6144, NULL, 5, NULL);
+    if ((e = node_start()) != ESP_OK) ESP_LOGE(TAG, "node: %s", esp_err_to_name(e));
+    app_set_mode(APP_MODE_NODE);
+    xTaskCreate(lap_print_task, "lap_print", 3072, NULL, 3, NULL);
     printf("ESP32C5_LapTimer ready. HELP lists commands.\n");
 }

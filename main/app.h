@@ -10,3 +10,8 @@ typedef struct {
 } app_radio_test_t;
 
 extern app_radio_test_t app_radio_test;
+
+/* What the radio is doing: the single-channel test, or the lap timer. */
+typedef enum { APP_MODE_TEST, APP_MODE_NODE } app_mode_t;
+app_mode_t app_get_mode(void);
+void app_set_mode(app_mode_t mode);

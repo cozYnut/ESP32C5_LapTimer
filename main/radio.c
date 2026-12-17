@@ -1,6 +1,7 @@
 /* Raw receive on the ESP32-C5's own radio. GPL-3.0.
  * Written for this project from the facts in docs/c5-radio-facts.md. */
 #include "radio.h"
+#include <stdlib.h>
 
 #include <string.h>
 #include <sys/lock.h>
@@ -91,9 +92,11 @@ static void receive_on(unsigned mhz) {
     phy_set_rxclk_en(1);
 }
 
+static bool dc_cache_alloc(void);
+
 esp_err_t radio_init(void) {
     lock = xSemaphoreCreateMutex();
-    if (!lock) return ESP_ERR_NO_MEM;
+    if (!lock || !dc_cache_alloc()) return ESP_ERR_NO_MEM;
     esp_err_t e = esp_event_loop_create_default();
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return e;
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -108,11 +111,87 @@ esp_err_t radio_init(void) {
     return radio_tune(5800, true);
 }
 
+/* Per-frequency DC cache, so hopping between the race channels doesn't
+ * re-measure DC at every hop. At 5 GHz a measurement writes two tables in
+ * phy_param (+384, 272 bytes and +912, 56 bytes) that the gain-table load
+ * reads; saving and putting them back stands in for a new measurement. */
+#define DC_A_OFF 384
+#define DC_A_LEN 272
+#define DC_B_OFF 912
+#define DC_B_LEN 56
+#define DC_SLOTS 16
+typedef struct {
+    uint16_t mhz; /* 0: empty */
+    uint32_t used;
+    uint8_t a[DC_A_LEN], b[DC_B_LEN];
+} dc_slot_t;
+static dc_slot_t *dc_cache; /* on the heap: static RAM is tight */
+static uint32_t dc_clock;
+static uint32_t stat_measures, stat_restores;
+
+static bool dc_cache_alloc(void) {
+    if (!dc_cache) dc_cache = calloc(DC_SLOTS, sizeof(dc_slot_t));
+    return dc_cache != NULL;
+}
+
+static dc_slot_t *dc_find(unsigned mhz) {
+    for (unsigned j = 0; dc_cache && j < DC_SLOTS; j++)
+        if (dc_cache[j].mhz == mhz) return &dc_cache[j];
+    return NULL;
+}
+
+static void dc_save(unsigned mhz) {
+    if (!dc_cache || !phy_param[42]) return;
+    dc_slot_t *slot = dc_find(mhz);
+    if (!slot) {
+        slot = &dc_cache[0];
+        for (unsigned j = 1; j < DC_SLOTS; j++)
+            if (dc_cache[j].used < slot->used) slot = &dc_cache[j];
+    }
+    slot->mhz = mhz;
+    slot->used = ++dc_clock;
+    memcpy(slot->a, phy_param + DC_A_OFF, DC_A_LEN);
+    memcpy(slot->b, phy_param + DC_B_OFF, DC_B_LEN);
+}
+
+/* Put back the cached DC tables for mhz and reload the gain table. */
+static bool dc_restore(unsigned mhz) {
+    dc_slot_t *slot = dc_find(mhz);
+    if (!slot || mhz < 5000) return false;
+    _lock_t phy_lock = phy_get_lock();
+    _lock_acquire(&phy_lock);
+    memcpy(phy_param + DC_A_OFF, slot->a, DC_A_LEN);
+    memcpy(phy_param + DC_B_OFF, slot->b, DC_B_LEN);
+    __real_phy_chip_set_chan_ana(mhz);
+    phy_set_rx_gain_table(mhz, 0);
+    _lock_release(&phy_lock);
+    slot->used = ++dc_clock;
+    return true;
+}
+
+void radio_forget_dc(void) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (dc_cache) memset(dc_cache, 0, DC_SLOTS * sizeof(dc_slot_t));
+    calibrated_mhz = 0;
+    xSemaphoreGive(lock);
+}
+
+void radio_dc_stats(uint32_t *measures, uint32_t *restores) {
+    *measures = stat_measures;
+    *restores = stat_restores;
+}
+
 esp_err_t radio_tune(unsigned mhz, bool recal) {
     if (mhz < 2300 || mhz > 6000) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(lock, portMAX_DELAY);
     if (recal || mhz != calibrated_mhz) {
-        measure_dc(mhz);
+        if (recal || !dc_restore(mhz)) {
+            measure_dc(mhz);
+            dc_save(mhz);
+            stat_measures++;
+        } else {
+            stat_restores++;
+        }
         calibrated_mhz = mhz;
     }
     receive_on(mhz);

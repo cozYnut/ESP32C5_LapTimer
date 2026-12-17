@@ -35,6 +35,12 @@ esp_err_t radio_init(void);
 esp_err_t radio_tune(unsigned mhz, bool recal);
 unsigned radio_frequency(void);
 
+/* DC measurements at 5 GHz are kept per frequency (16 most recent) and put
+ * back on the next tune there. Forget them all, e.g. after a big temperature
+ * change. Stats: how many tunes measured, how many reused a measurement. */
+void radio_forget_dc(void);
+void radio_dc_stats(uint32_t *measures, uint32_t *restores);
+
 /* Capture n raw samples (n <= RADIO_MAX_SAMPLES) at rate. On success *words
  * points at the samples, valid until the next capture. Returns
  * ESP_ERR_TIMEOUT on a short capture, ESP_ERR_INVALID_SIZE on an overrun.
