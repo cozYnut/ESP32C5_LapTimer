@@ -20,6 +20,9 @@
  *   LOG ON|OFF        system log messages (off at boot)
  *   JSON              settings and live levels on one line, for the setup page
  *   SWEEP             the last band sweep, dBFS per MHz from 5645 MHz
+ *   SIGNALS           what recognition found in recent sweeps
+ *   DWELL <mhz> [ms]  bench test: capture timeline on one frequency (scanner
+ *                     must be running: MODE SCAN or the spectrum screen)
  *   ATTEN <dB>        attenuator between VTX and timer (power meter)
  *   POWERREF <1-8> <dBm>   calibrate: a known power is on that slot's channel
  *   POWERFORGET       drop the power calibration
@@ -57,7 +60,7 @@ static void help(void) {
     printf("Commands: HELP INFO FREQ <mhz> RATE <0-5> SAMPLES <n> RECAL LEVEL SCREEN <n>|NEXT\n"
            "          MODE TEST|NODE SLOT <1-8> <mhz>|OFF THRESH <1-8> <enter> <exit> MINLAP <ms>\n"
            "          SMOOTH <0-99> RSSI RACE START|STOP FORGETDC LAPS ON|OFF LOG ON|OFF JSON PEAKS\n"
-           "          MODE SCAN SWEEP ATTEN <dB> POWERREF <1-8> <dBm> POWERFORGET\n"
+           "          MODE SCAN SWEEP SIGNALS DWELL <mhz> [ms] ATTEN <dB> POWERREF <1-8> <dBm> POWERFORGET\n"
            "Type commands in capitals.\n");
 }
 
@@ -228,6 +231,23 @@ static void handle(char *line) {
         printf("SWEEP %u %lu", SCAN_START_MHZ, (unsigned long)n);
         for (unsigned k = 0; k < SCAN_POINTS; k++) printf(" %.1f", (double)sw[k]);
         printf("\n");
+    } else if (!strcmp(cmd, "SIGNALS")) {
+        recog_result_t r[RECOG_MAX];
+        unsigned n = scanner_get_signals(r, RECOG_MAX);
+        char label[24];
+        for (unsigned i = 0; i < n; i++) {
+            recog_label(&r[i], label, sizeof(label));
+            printf("SIGNAL %u-%u MHz peak %.1f dBFS spread %.1f dB  on %.0f%% frame %.2f ms  -> %s\n", r[i].block.lo_mhz,
+                   r[i].block.hi_mhz, (double)r[i].block.peak_dbfs, (double)r[i].block.top_spread_db,
+                   (double)(r[i].dwell.duty * 100), (double)r[i].dwell.frame_ms, label);
+        }
+        printf("OK %u\n", n);
+    } else if (!strcmp(cmd, "DWELL") && arg) {
+        char *v = strtok(NULL, " \t");
+        unsigned mhz = strtoul(arg, NULL, 10), ms = v ? strtoul(v, NULL, 10) : 300;
+        if (mhz < 5000 || mhz > 6000 || ms < 10 || ms > 2000) return (void)printf("ERR DWELL <5000-6000> [10-2000 ms]\n");
+        if (!scanner_running()) return (void)printf("ERR scanner not running (MODE SCAN)\n");
+        scanner_request_dwell(mhz, ms);
     } else if (!strcmp(cmd, "ATTEN") && arg) {
         esp_err_t e = power_set_atten(strtof(arg, NULL));
         printf(e == ESP_OK ? "OK\n" : "ERR %s\n", esp_err_to_name(e));

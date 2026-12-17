@@ -28,6 +28,8 @@ app_mode_t app_radio_user(void){return APP_MODE_SCAN;}
 static float sim_sweep[SCAN_POINTS]; static uint8_t sim_fall[SCAN_ROWS][SCAN_POINTS];
 bool scanner_get_sweep(float*o,uint32_t*n){memcpy(o,sim_sweep,sizeof sim_sweep);if(n)*n=5;return true;}
 const uint8_t*scanner_waterfall_row(unsigned k){return k<SCAN_ROWS?sim_fall[k]:NULL;}
+unsigned scanner_get_signals(recog_result_t*o,unsigned m){recog_result_t r[3]={{{5650,5666,5658,-35,6},{0},SIG_ANALOG},{{5728,5748,5738,-52,0.5f},{0},SIG_DJI},{{5757,5773,5765,-60,0.5f},{0},SIG_WIFI_IDLE}};unsigned n=m<3?m:3;memcpy(o,r,n*sizeof r[0]);return n;}
+void recog_label(const recog_result_t*r,char*o,unsigned n){const char*t[]={"?","ANALOG R1","DJI","HDZERO","DIGITAL","WIFI 153","WIFI 153 IDLE"};snprintf(o,n,"%s",t[r->kind]);}
 static power_cfg_t sim_pc={true,-20.0f,40.0f};
 void power_get(power_cfg_t*c){*c=sim_pc;}
 float power_dbm(unsigned r){return r/NODE_RSSI_PER_DB+NODE_RSSI_FLOOR_DBFS+sim_pc.offset_db+sim_pc.atten_db;}
