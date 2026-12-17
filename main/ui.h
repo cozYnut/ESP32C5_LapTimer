@@ -5,14 +5,15 @@
 #include "esp_err.h"
 
 typedef enum {
-    SCREEN_RADIO_TEST, /* milestone 2: one channel's level and spectrum */
-    SCREEN_RACE,
-    SCREEN_SIGNAL,
-    SCREEN_SPECTRUM,
-    SCREEN_CHANNELS,
-    SCREEN_SETTINGS,
-    SCREEN_POWER_TABLE,
-    SCREEN_POWER_GAUGE,
+    SCREEN_RACE,         /* style B: pilot cards */
+    SCREEN_SIGNAL,       /* S1: all seats, enter and exit marks */
+    SCREEN_SIGNAL_TRACE, /* S2: one seat over time */
+    SCREEN_SPECTRUM,     /* P1: sweep and waterfall */
+    SCREEN_CHANNELS,     /* C1: seat list */
+    SCREEN_SETTINGS,     /* T2: tiles */
+    SCREEN_POWER_TABLE,  /* M1 */
+    SCREEN_POWER_GAUGE,  /* M2 */
+    SCREEN_RADIO_TEST,   /* milestone 2 bench screen */
     SCREEN_COUNT
 } screen_t;
 

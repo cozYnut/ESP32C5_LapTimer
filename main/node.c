@@ -108,6 +108,7 @@ void node_race_start(void) {
         node_slot_status_t *s = &status.slot[j];
         s->laps = 0;
         s->last_pass_us = 0;
+        s->last_lap_ms = 0;
         s->peak = s->nadir = s->rssi;
         s->crossing = false;
     }
@@ -214,6 +215,7 @@ static void update(unsigned j, float dbfs, int64_t now, const node_cfg_t *c) {
             /* The pass is the middle of the highest stretch of the crossing. */
             uint32_t pass = cross_first_ms[j] + (cross_last_ms[j] - cross_first_ms[j]) / 2;
             s->crossing = false;
+            s->pass_gap_ms = s->passes ? pass - s->pass_ms : 0;
             s->passes++;
             s->pass_ms = pass;
             s->pass_peak = cross_peak[j];
@@ -222,6 +224,7 @@ static void update(unsigned j, float dbfs, int64_t now, const node_cfg_t *c) {
             bool too_soon = s->laps && since_start - s->last_pass_us < (int64_t)c->min_lap_ms * 1000;
             if (status.racing && since_start >= 0 && !too_soon) {
                 lap = (node_lap_t){.slot = j, .lap = s->laps, .time_us = since_start, .peak = cross_peak[j]};
+                if (s->laps) s->last_lap_ms = (uint32_t)((since_start - s->last_pass_us) / 1000);
                 s->laps++;
                 s->last_pass_us = since_start;
                 counted = true;

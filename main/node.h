@@ -57,6 +57,8 @@ typedef struct {
     uint32_t pass_ms;   /* time of the last pass, ms since boot */
     uint8_t pass_peak;  /* RSSI at the last pass */
     uint8_t pass_nadir; /* lowest RSSI since the last pass */
+    uint32_t pass_gap_ms; /* time between the last two passes (0: fewer than two) */
+    uint32_t last_lap_ms; /* the last lap counted this race (0: none yet) */
 } node_slot_status_t;
 
 typedef struct {
