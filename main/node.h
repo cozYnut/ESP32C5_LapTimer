@@ -91,6 +91,8 @@ esp_err_t node_set_slot_levels(unsigned slot, int enter, int exit); /* -1 keeps 
 void node_force_end_crossing(unsigned slot);
 /* Oldest unread extremum of a slot. */
 bool node_pop_extremum(unsigned slot, node_extremum_t *e);
+/* Start a slot's peak and nadir over from its level now. */
+void node_reset_peaks(unsigned slot);
 /* Forget a slot's levels, passes and history. */
 void node_reset_slot(unsigned slot);
 

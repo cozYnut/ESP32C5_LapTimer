@@ -41,6 +41,23 @@ idf.py build
 idf.py -p <port> flash monitor
 ```
 
+## Setting it up from the computer
+
+Open `web/setup.html` in Chrome or Edge on a Mac or Windows computer, plug in
+the timer and press Connect. From there you can:
+
+- pick each pilot's channel
+- watch the live signal
+- calibrate the enter and exit levels
+- set the minimum lap and smoothing
+- start and stop a practice race
+
+Close the page before FPVTrackside or RotorHazard use the timer: only one
+program can have the USB port open. (Safari and iPhone browsers can't open USB
+serial ports.)
+
+![setup page](docs/setup-page-preview.png)
+
 ## Using it with FPVTrackside (RotorHazard node mode)
 
 1. Install a RotorHazard server on the laptop and add the timer's USB serial

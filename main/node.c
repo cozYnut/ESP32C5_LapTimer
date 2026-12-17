@@ -251,6 +251,14 @@ void node_reset_slot(unsigned j) {
     taskEXIT_CRITICAL(&mux);
 }
 
+void node_reset_peaks(unsigned j) {
+    if (j >= NODE_SLOTS) return;
+    taskENTER_CRITICAL(&mux);
+    node_slot_status_t *s = &status.slot[j];
+    s->peak = s->nadir = s->rssi;
+    taskEXIT_CRITICAL(&mux);
+}
+
 bool node_pop_extremum(unsigned j, node_extremum_t *e) {
     if (j >= NODE_SLOTS) return false;
     bool have = false;
