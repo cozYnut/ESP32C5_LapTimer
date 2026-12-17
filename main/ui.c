@@ -272,6 +272,23 @@ static void paint_spectrum(void *ctx) {
             if (bh) gfx_vline(x0 + k, base - bh, bh, ACCENT);
         }
     }
+    /* What recognition named, above each signal. */
+    if (have) {
+        recog_result_t sig[4];
+        unsigned ns = scanner_get_signals(sig, 4);
+        char label[24];
+        int last_x = -100;
+        for (unsigned i = 0; i < ns; i++) {
+            recog_label(&sig[i], label, sizeof(label));
+            int w = gfx_text_width(label, 1);
+            int x = x0 + sig[i].block.centre_mhz - SCAN_START_MHZ - w / 2;
+            if (x < x0) x = x0;
+            if (x + w > x0 + SCAN_POINTS) x = x0 + SCAN_POINTS - w;
+            int y = abs(x - last_x) < w + 4 ? top + 12 : top + 3; /* stagger neighbours */
+            gfx_text(x, y, label, sig[i].kind == SIG_WIFI_BUSY || sig[i].kind == SIG_WIFI_IDLE ? WARN : WHITE, 1);
+            last_x = x;
+        }
+    }
     /* Where the pilots are. */
     for (unsigned j = 0; j < NODE_SLOTS; j++) {
         int k = (int)v->cfg.slot[j].mhz - SCAN_START_MHZ;

@@ -24,3 +24,10 @@ static inline uint8_t scanner_level(float dbfs) {
     float v = (dbfs + 100.0f) * 3.0f;
     return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)v;
 }
+
+/* Signals recognised in recent sweeps (recog.h), strongest first. */
+#include "recog.h"
+unsigned scanner_get_signals(recog_result_t *out, unsigned max);
+/* Bench test: dwell on mhz for ms and print what it measured (console),
+ * next time the scanner runs. */
+void scanner_request_dwell(unsigned mhz, unsigned ms);

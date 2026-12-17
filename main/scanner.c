@@ -11,6 +11,7 @@
 #include "dsp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdio.h>
 #include "radio.h"
 
 #define STEP_MHZ 30
@@ -28,6 +29,52 @@ static unsigned fall_head, fall_rows;
 static uint32_t sweeps;
 static volatile bool want_running, is_running;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* Recognition: every RECOG_EVERY sweeps, dwell on the strongest signals. */
+#define RECOG_EVERY 3
+#define RECOG_SIGNALS 4
+#define RECOG_DWELL_MS 120
+static recog_result_t signals[RECOG_SIGNALS];
+static unsigned signal_count;
+static volatile unsigned dwell_req_mhz, dwell_req_ms;
+
+unsigned scanner_get_signals(recog_result_t *out, unsigned max) {
+    taskENTER_CRITICAL(&mux);
+    unsigned n = signal_count < max ? signal_count : max;
+    memcpy(out, signals, n * sizeof(*out));
+    taskEXIT_CRITICAL(&mux);
+    return n;
+}
+
+void scanner_request_dwell(unsigned mhz, unsigned ms) {
+    dwell_req_ms = ms;
+    dwell_req_mhz = mhz;
+}
+
+static void print_dwell(unsigned mhz, const recog_dwell_t *d) {
+    printf("DWELL %u MHz: %u captures in %.1f ms (one every %.0f us), floor %.1f dBFS, on %.0f%%, %u bursts, "
+           "frame %.2f ms (score %.2f)\n",
+           mhz, d->samples, (double)d->span_ms, (double)d->gap_us, (double)d->noise_dbfs, (double)(d->duty * 100),
+           d->bursts, (double)d->frame_ms, (double)d->frame_score);
+}
+
+static void recognise(void) {
+    recog_block_t blocks[RECOG_SIGNALS];
+    recog_result_t found[RECOG_SIGNALS];
+    unsigned n = recog_find_blocks(building, blocks, RECOG_SIGNALS);
+    float quiet = n ? recog_quiet_level(building) : NAN;
+    for (unsigned i = 0; i < n && want_running; i++) {
+        found[i].block = blocks[i];
+        if (!recog_dwell(blocks[i].centre_mhz, RECOG_DWELL_MS, quiet, &found[i].dwell)) memset(&found[i].dwell, 0, sizeof(found[i].dwell));
+        found[i].kind = recog_classify(&blocks[i], &found[i].dwell);
+        vTaskDelay(1);
+    }
+    if (!want_running) return;
+    taskENTER_CRITICAL(&mux);
+    memcpy(signals, found, n * sizeof(found[0]));
+    signal_count = n;
+    taskEXIT_CRITICAL(&mux);
+}
 
 void scanner_set_running(bool run) {
     want_running = run;
@@ -75,6 +122,14 @@ static void scan_task(void *arg) {
             continue;
         }
         is_running = true;
+        if (dwell_req_mhz) { /* bench test from the console */
+            unsigned mhz = dwell_req_mhz, ms = dwell_req_ms;
+            dwell_req_mhz = 0;
+            recog_dwell_t d;
+            float quiet = sweeps ? recog_quiet_level(sweep) : NAN;
+            if (recog_dwell(mhz, ms, quiet, &d)) print_dwell(mhz, &d);
+            else printf("ERR dwell failed\n");
+        }
         bool complete = true;
         for (unsigned s = 0; s < STEPS && want_running; s++) {
             /* Step s covers SCAN_START + 30 s .. +29; its centre is +15. */
@@ -98,6 +153,7 @@ static void scan_task(void *arg) {
         if (fall_rows < SCAN_ROWS) fall_rows++;
         sweeps++;
         taskEXIT_CRITICAL(&mux);
+        if (sweeps % RECOG_EVERY == 0) recognise();
     }
 }
 
